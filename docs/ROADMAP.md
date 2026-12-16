@@ -2,7 +2,7 @@
 
 This is the public roadmap for `dsh-handoff`. It describes direction, not a delivery promise.
 
-## Current preview (`0.1.0-alpha.5`)
+## Current preview (`0.1.0-alpha.6`)
 
 Working and verified on Windows with DSH `0.3.0-rc.2`:
 
@@ -12,6 +12,7 @@ Working and verified on Windows with DSH `0.3.0-rc.2`:
 - Panel editor for real items: title, summary, Markdown body; safe save writes the item file and `_index.md`, updates timestamps, keeps up to three pre-save backups, and rejects stale revisions.
 - `/handoff <topic>` for real items: reads the full item, asks the current agent to rewrite title/summary/body via dedicated tools, binds that topic to the session, records the session title, and reuses the same revision/backup-safe save path. Falls back to the isolated demo only when no real library is configured.
 - Backup panel for real items: lists up to three pre-save snapshots, previews a snapshot's full content, restores with a pre-restore backup, and offers one-click undo by restoring the newest backup.
+- Archive flow for real items: hourly/startup auto-archive after 30 days without an update, manual archive, archived section in the panel, and restore that keeps the original `updated_at` while recording `reactivatedAt` for a fresh 30-day grace period.
 - `/handoff` command → current agent reads the demo item → rewrites title, summary and body → calls `handoff_save`.
 - Revision check and one backup of the previous demo version per save.
 - Runtime data stored under the user's `~/.dsh/handoff` (override: `DSH_HANDOFF_DATA_DIR`).
@@ -20,9 +21,8 @@ Working and verified on Windows with DSH `0.3.0-rc.2`:
 ## Next: make it useful for real handoffs
 
 1. **Backup diff preview** — compare a snapshot to the current version; list/preview/restore and one-click undo are already in the panel.
-2. **Index** — generate/sync `_index.md` from active items; archived items are excluded.
-3. **Archive** — after 30 days without update, mark as archived; manual archive/restore; restore grants a new 30-day period without falsifying the last content edit time.
-4. **Retrieval and navigation** — search, filters, tags, source-session jump, quick-continue prompt.
+2. **Index** — generate/sync `_index.md` from active items; archived items are already excluded.
+3. **Retrieval and navigation** — search, filters, tags, source-session jump, quick-continue prompt.
 
 ## Later
 

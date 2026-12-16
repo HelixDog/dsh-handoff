@@ -187,7 +187,7 @@ window.__ModuleLoader__.load({
     }
 
     function HandoffPanel() {
-      const [state, setState] = useState({ status: 'loading', items: [], mode: 'demo', library: null, error: null })
+      const [state, setState] = useState({ status: 'loading', items: [], archivedItems: [], mode: 'demo', library: null, error: null })
       const [refreshing, setRefreshing] = useState(false)
       const [editor, setEditor] = useState(null)
       const [backupView, setBackupView] = useState(null)
@@ -208,6 +208,7 @@ window.__ModuleLoader__.load({
           setState({
             status: 'ready',
             items: Array.isArray(payload.items) ? payload.items : [],
+            archivedItems: Array.isArray(payload.archivedItems) ? payload.archivedItems : [],
             mode: payload.mode === 'library' ? 'library' : 'demo',
             library: payload.library ?? null,
             error: null,
@@ -405,12 +406,61 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const archiveItem = async (item) => {
+        if (!window.confirm('把《' + (item.name || item.title) + '》归档吗？正文不会删除，可以在下方“已归档交接单”里恢复。')) return
+        try {
+          const itemResponse = await fetch('/handoff/api/item?id=' + encodeURIComponent(item.id), {
+            method: 'GET',
+            credentials: 'same-origin',
+            headers: { accept: 'application/json' },
+          })
+          const itemPayload = await itemResponse.json().catch(() => null)
+          if (!itemResponse.ok || itemPayload?.ok !== true) {
+            throw new Error(itemPayload?.error?.message ?? itemPayload?.error ?? `HTTP ${itemResponse.status}`)
+          }
+          const response = await fetch('/handoff/api/archive', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json', accept: 'application/json' },
+            body: JSON.stringify({ id: item.id, expectedRevision: itemPayload.item.revision }),
+          })
+          const payload = await response.json().catch(() => null)
+          if (!response.ok || payload?.ok !== true) {
+            throw new Error(payload?.error?.message ?? payload?.error ?? `HTTP ${response.status}`)
+          }
+          await load()
+          setFlash('已归档《' + (item.name || item.title) + '》。正文没有删除，可在“已归档交接单”里恢复。')
+        } catch (error) {
+          window.alert('归档失败：' + String(error?.message ?? error))
+        }
+      }
+
+      const restoreArchive = async (item) => {
+        if (!window.confirm('把《' + (item.name || item.title) + '》恢复回活跃列表吗？原来的最后更新时间会保留。')) return
+        try {
+          const response = await fetch('/handoff/api/restore-archive', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json', accept: 'application/json' },
+            body: JSON.stringify({ id: item.id }),
+          })
+          const payload = await response.json().catch(() => null)
+          if (!response.ok || payload?.ok !== true) {
+            throw new Error(payload?.error?.message ?? payload?.error ?? `HTTP ${response.status}`)
+          }
+          await load()
+          setFlash('已把《' + (item.name || item.title) + '》恢复回活跃列表。')
+        } catch (error) {
+          window.alert('恢复归档失败：' + String(error?.message ?? error))
+        }
+      }
+
       const isLibrary = state.mode === 'library'
       const leadText = isLibrary
-        ? '本机交接单库：显示序号、名称、内容简述、最后更新时间等。点“编辑”修改标题、内容简述和 Markdown 正文；点“备份”查看、恢复旧版本。'
+        ? '本机交接单库：显示序号、名称、内容简述、最后更新时间等。点“编辑”修改内容，点“备份”查看/恢复旧版本，点“归档”移到下方归档区。'
         : '当前没有配置真实交接单库，所以这里显示隔离的演示条目。配置 libraryDir 后，真实列表、编辑和备份恢复才会出现。'
       const noticeText = isLibrary
-        ? '保存时只改对应交接单和 _index.md，并在写入前备份当前版本（每个条目最多留 3 份）。恢复旧版本前也会先备份当前版。不会改 AGENTS.md。也可以输入 /handoff 话题名 让当前模型更新；指定一次后，本对话后续可直接 /handoff。'
+        ? '保存会改对应交接单和 _index.md，并在写入前备份当前版本（每个条目最多留 3 份）。恢复旧版本前也会先备份当前版。超过 30 天未更新的交接单会在插件自动检查时归档；归档不会删除正文。不会改 AGENTS.md。也可以输入 /handoff 话题名 让当前模型更新。'
         : '演示条目只用于预览；配置真实交接单目录后，真实列表、编辑和备份恢复才会出现。'
 
       const updateEditorField = (field) => (event) => {
@@ -782,6 +832,15 @@ window.__ModuleLoader__.load({
                             },
                             '备份',
                           ),
+                          h(
+                            'button',
+                            {
+                              type: 'button',
+                              style: styles.button,
+                              onClick: () => void archiveItem(item),
+                            },
+                            '归档',
+                          ),
                         )
                       : null,
                   ),
@@ -821,6 +880,65 @@ window.__ModuleLoader__.load({
                       : []),
                   ),
                 ),
+              )
+            : null,
+          isLibrary
+            ? h(
+                React.Fragment,
+                null,
+                h(
+                  'div',
+                  { style: { ...styles.sectionHead, marginTop: 22 } },
+                  h('h2', { style: styles.sectionTitle }, '已归档交接单（' + state.archivedItems.length + '）'),
+                ),
+                state.archivedItems.length === 0
+                  ? h(
+                      'div',
+                      { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 13, marginBottom: 14 } },
+                      '还没有归档的交接单。超过 30 天没更新的会出现在这里；也可以点上面的“归档”手动归档。',
+                    )
+                  : state.archivedItems.map((item) =>
+                      h(
+                        'article',
+                        { key: 'archived-' + item.id, style: { ...styles.card, opacity: 0.94 } },
+                        h(
+                          'div',
+                          { style: styles.row },
+                          h(
+                            'h3',
+                            { style: styles.itemTitle, title: item.title || item.name || '' },
+                            (item.name || item.title || '（未命名）') + ' · 已归档',
+                          ),
+                          h(
+                            'button',
+                            {
+                              type: 'button',
+                              style: { ...styles.button, marginLeft: 'auto' },
+                              onClick: () => void restoreArchive(item),
+                            },
+                            '恢复归档',
+                          ),
+                        ),
+                        h('p', { style: styles.summary }, item.summary || '（无简述）'),
+                        h(
+                          'div',
+                          { style: styles.meta },
+                          h('span', { style: styles.metaLabel }, '归档时间'),
+                          h('span', null, formatTime(item.archivedAt)),
+                          h('span', { style: styles.metaLabel }, '归档方式'),
+                          h('span', null, item.archiveReason === 'auto' ? '超过 30 天未更新（自动）' : '手动归档'),
+                          h('span', { style: styles.metaLabel }, '原最后更新时间'),
+                          h('span', null, formatTime(item.updatedAt)),
+                          h('span', { style: styles.metaLabel }, '最后更新对话'),
+                          h('span', null, librarySourceLabel(item)),
+                        ),
+                        h(
+                          'div',
+                          { style: { ...styles.fieldHint, marginTop: 8 } },
+                          '正文文件仍保留；恢复回活跃列表会保留原来的最后更新时间，并从恢复时重新计算 30 天。',
+                        ),
+                      ),
+                    ),
               )
             : null,
           h(

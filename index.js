@@ -28,7 +28,9 @@ const DEFAULT_LIBRARY_DIR = path.join(DATA_DIR, 'library')
 const LIBRARY_STATE_FILE = path.join(DATA_DIR, 'library-state.json')
 const LIBRARY_BACKUP_DIR = path.join(DATA_DIR, 'library-backups')
 const LIBRARY_BINDINGS_FILE = path.join(DATA_DIR, 'library-bindings.json')
+const LIBRARY_ARCHIVE_FILE = path.join(DATA_DIR, 'library-archive.json')
 const MAX_LIBRARY_BACKUPS = 3
+const ARCHIVE_AFTER_MS = 30 * 24 * 60 * 60 * 1000
 
 export const inject = ['tools', 'commands']
 
@@ -414,6 +416,273 @@ async function restoreLibraryBackup(libraryDir, args) {
   return { ...result, restoredFrom: backupName }
 }
 
+async function loadLibraryArchiveFile() {
+  try {
+    const parsed = JSON.parse((await fs.readFile(LIBRARY_ARCHIVE_FILE, 'utf8')).replace(/^\uFEFF/, ''))
+    if (parsed && typeof parsed.items === 'object' && parsed.items !== null) {
+      return { version: 1, items: parsed.items }
+    }
+    return { version: 1, items: {} }
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { version: 1, items: {} }
+    throw error
+  }
+}
+
+async function commitLibraryIndexAndArchive(indexFile, oldIndexText, newIndexText, newArchiveText) {
+  await fs.mkdir(DATA_DIR, { recursive: true })
+  const indexTemp = indexFile + '.handoff-tmp-' + process.pid + '-' + randomUUID()
+  const archiveTemp = LIBRARY_ARCHIVE_FILE + '.handoff-tmp-' + process.pid + '-' + randomUUID()
+  await fs.writeFile(indexTemp, newIndexText, 'utf8')
+  await fs.writeFile(archiveTemp, newArchiveText, 'utf8')
+  try {
+    await fs.rename(indexTemp, indexFile)
+    try {
+      await fs.rename(archiveTemp, LIBRARY_ARCHIVE_FILE)
+    } catch (error) {
+      try {
+        await fs.writeFile(indexFile, oldIndexText, 'utf8')
+      } catch (rollbackError) {
+        await appendLog({
+          type: 'library-archive-rollback-error',
+          at: new Date().toISOString(),
+          error: errorInfo(rollbackError),
+        })
+      }
+      throw error
+    }
+  } finally {
+    await fs.rm(indexTemp, { force: true }).catch(() => {})
+    await fs.rm(archiveTemp, { force: true }).catch(() => {})
+  }
+}
+
+function topicsSectionRange(lines) {
+  const start = lines.findIndex((line) => /^##\s+/.test(line) && line.includes('话题清单'))
+  if (start < 0) return null
+  let end = lines.length
+  for (let i = start + 1; i < lines.length; i += 1) {
+    if (/^##\s+/.test(lines[i])) {
+      end = i
+      break
+    }
+  }
+  return { start, end }
+}
+
+function archivedSummaryFromRecord(record) {
+  return {
+    id: record.id,
+    name: record.name ?? String(record.id ?? '').replace(/\.md$/i, ''),
+    title: record.title ?? record.name ?? '',
+    summary: record.summary ?? '',
+    keywords: Array.isArray(record.keywords) ? record.keywords : [],
+    todo: record.todo ?? '',
+    updatedAt: legacyTimestampToIso(record.timestamp) ?? record.updatedAt ?? null,
+    archivedAt: record.archivedAt ?? null,
+    archiveReason: record.reason === 'auto' ? 'auto' : 'manual',
+    updatedVia: record.updatedVia ?? 'legacy-index',
+    lastSessionTitle: record.lastSessionTitle ?? null,
+  }
+}
+
+async function listArchivedLibraryItems() {
+  const archive = await loadLibraryArchiveFile()
+  return Object.values(archive.items)
+    .map(archivedSummaryFromRecord)
+    .sort((left, right) => String(right.archivedAt ?? '').localeCompare(String(left.archivedAt ?? '')))
+}
+
+async function archiveLibraryItem(libraryDir, args) {
+  const id = String(args?.id ?? '').trim()
+  const reason = args?.reason === 'auto' ? 'auto' : 'manual'
+  const now = args?.now instanceof Date ? args.now : new Date(args?.now ?? Date.now())
+  const expectedRevision = args?.expectedRevision
+  if (!id) throw Object.assign(new Error('缺少交接单 id'), { statusCode: 400 })
+  if (reason === 'manual' && !expectedRevision) {
+    throw Object.assign(new Error('缺少 expectedRevision'), { statusCode: 400 })
+  }
+  const index = await readLibraryIndex(libraryDir)
+  if (!index) throw Object.assign(new Error('交接单库不存在或缺少 _index.md'), { statusCode: 404 })
+  const entry = index.entries.find((item) => item.sourceFile === id || item.name === id)
+  if (!entry) throw Object.assign(new Error(`未找到活跃交接单：${id}`), { statusCode: 404 })
+  const topicFile = path.join(libraryDir, entry.sourceFile)
+  let body
+  try {
+    body = await fs.readFile(topicFile, 'utf8')
+  } catch (error) {
+    if (error?.code === 'ENOENT') throw Object.assign(new Error(`正文文件不存在：${entry.sourceFile}`), { statusCode: 404 })
+    throw error
+  }
+  const currentRevision = libraryRevision(entry.indexLine, body)
+  if (reason === 'manual' && expectedRevision !== currentRevision) {
+    throw Object.assign(new Error('REVISION_MISMATCH: 交接单已被修改，请刷新后重试'), { statusCode: 409 })
+  }
+  const archive = await loadLibraryArchiveFile()
+  if (archive.items[entry.sourceFile]) {
+    throw Object.assign(new Error('这份交接单已经在归档区里'), { statusCode: 409 })
+  }
+  const state = await loadLibraryState()
+  const meta = libraryMetaForItem(state, entry)
+  const parsed = splitTitleFromBody(body)
+  const record = {
+    id: entry.sourceFile,
+    name: entry.name,
+    title: cleanLegacyText(parsed.title) || entry.name,
+    summary: cleanLegacyText(entry.summary),
+    keywords: entry.keywords,
+    todo: cleanLegacyText(entry.todo),
+    timestamp: entry.timestamp,
+    indexLine: entry.indexLine,
+    indexLineNumber: entry.indexLineNumber,
+    archivedAt: now.toISOString(),
+    reason,
+    updatedVia: meta.updatedVia,
+    lastSessionTitle: meta.lastSessionTitle,
+    lastSessionId: meta.lastSessionId,
+  }
+  archive.items[entry.sourceFile] = record
+  const timestamp = formatLibraryTimestamp(now)
+  const newLines = index.lines.filter((_, lineIndex) => lineIndex !== entry.indexLineNumber)
+  for (let i = 0; i < newLines.length; i += 1) {
+    if (newLines[i].startsWith('> 最后更新：')) {
+      newLines[i] = '> 最后更新：' + timestamp
+      break
+    }
+  }
+  await commitLibraryIndexAndArchive(
+    index.indexFile,
+    index.indexText,
+    newLines.join(index.eol),
+    JSON.stringify(archive, null, 2) + '\n',
+  )
+  await appendLog({
+    type: 'library-archive',
+    at: new Date().toISOString(),
+    itemId: entry.sourceFile,
+    reason,
+    originalUpdatedAt: entry.timestamp,
+  })
+  return { ok: true, archived: archivedSummaryFromRecord(record) }
+}
+
+async function restoreArchivedLibraryItem(libraryDir, args) {
+  const id = String(args?.id ?? '').trim()
+  if (!id) throw Object.assign(new Error('缺少交接单 id'), { statusCode: 400 })
+  const archive = await loadLibraryArchiveFile()
+  const record = archive.items[id]
+  if (!record) throw Object.assign(new Error(`归档区里没有这份交接单：${id}`), { statusCode: 404 })
+  const index = await readLibraryIndex(libraryDir)
+  if (!index) throw Object.assign(new Error('交接单库不存在或缺少 _index.md'), { statusCode: 404 })
+  if (index.entries.some((item) => item.sourceFile === record.id)) {
+    throw Object.assign(new Error('活跃列表里已经有同名交接单，不能重复恢复'), { statusCode: 409 })
+  }
+  const range = topicsSectionRange(index.lines)
+  if (!range) throw Object.assign(new Error('_index.md 里找不到“话题清单”分区'), { statusCode: 400 })
+  const newLines = [...index.lines]
+  const wanted = Number.isInteger(record.indexLineNumber) ? record.indexLineNumber : range.end
+  const insertAt = Math.min(Math.max(wanted, range.start + 1), range.end)
+  newLines.splice(insertAt, 0, record.indexLine)
+  const now = new Date()
+  const timestamp = formatLibraryTimestamp(now)
+  for (let i = 0; i < newLines.length; i += 1) {
+    if (newLines[i].startsWith('> 最后更新：')) {
+      newLines[i] = '> 最后更新：' + timestamp
+      break
+    }
+  }
+  delete archive.items[id]
+  await commitLibraryIndexAndArchive(
+    index.indexFile,
+    index.indexText,
+    newLines.join(index.eol),
+    JSON.stringify(archive, null, 2) + '\n',
+  )
+  const row = readLegacyIndexRow(record.indexLine)
+  const state = await loadLibraryState()
+  state.items[record.id] = {
+    stamp: row?.timestamp ?? null,
+    updatedAt: now.toISOString(),
+    updatedVia: record.updatedVia ?? 'legacy-index',
+    lastSessionTitle: record.lastSessionTitle ?? null,
+    lastSessionId: record.lastSessionId ?? null,
+    reactivatedAt: now.toISOString(),
+  }
+  await saveLibraryState(state)
+  await appendLog({
+    type: 'library-archive-restore',
+    at: now.toISOString(),
+    itemId: record.id,
+    reactivatedAt: now.toISOString(),
+    originalUpdatedAt: row?.timestamp ?? record.timestamp ?? null,
+  })
+  return { ok: true, id: record.id, reactivatedAt: now.toISOString(), updatedAt: row?.timestamp ?? record.timestamp ?? null }
+}
+
+async function archiveStaleLibraryItems(libraryDir, args = {}) {
+  const now = args?.now instanceof Date ? args.now : new Date(args?.now ?? Date.now())
+  const index = await readLibraryIndex(libraryDir)
+  if (!index) return { checked: 0, archived: [] }
+  const state = await loadLibraryState()
+  const stale = []
+  for (const entry of index.entries) {
+    const contentUpdated = legacyTimestampToIso(entry.timestamp)
+    if (!contentUpdated) continue
+    let lastActivity = new Date(contentUpdated).getTime()
+    const reactivatedAt = state.items?.[entry.sourceFile]?.reactivatedAt
+    if (reactivatedAt) {
+      const reactivatedTime = new Date(reactivatedAt).getTime()
+      if (Number.isFinite(reactivatedTime)) lastActivity = Math.max(lastActivity, reactivatedTime)
+    }
+    if (now.getTime() - lastActivity >= ARCHIVE_AFTER_MS) stale.push(entry)
+  }
+  const archived = []
+  for (const entry of stale) {
+    try {
+      await archiveLibraryItem(libraryDir, { id: entry.sourceFile, reason: 'auto', now })
+      archived.push(entry.sourceFile)
+    } catch (error) {
+      await appendLog({
+        type: 'library-auto-archive-error',
+        at: new Date().toISOString(),
+        itemId: entry.sourceFile,
+        error: errorInfo(error),
+      })
+    }
+  }
+  return { checked: index.entries.length, archived }
+}
+
+let autoArchiveSweepPromise = null
+
+function runAutoArchiveSweep() {
+  if (autoArchiveSweepPromise) return autoArchiveSweepPromise
+  autoArchiveSweepPromise = (async () => {
+    try {
+      const libraryDir = await getLibraryDir()
+      const result = await archiveStaleLibraryItems(libraryDir)
+      if (result.archived.length > 0) {
+        await appendLog({
+          type: 'library-auto-archive-sweep',
+          at: new Date().toISOString(),
+          archived: result.archived,
+        })
+      }
+      return result
+    } catch (error) {
+      await appendLog({
+        type: 'library-auto-archive-sweep-error',
+        at: new Date().toISOString(),
+        error: errorInfo(error),
+      })
+      return { checked: 0, archived: [] }
+    } finally {
+      autoArchiveSweepPromise = null
+    }
+  })()
+  return autoArchiveSweepPromise
+}
+
 function libraryMetaForItem(state, row) {
   const meta = state.items?.[row.sourceFile]
   if (meta && meta.stamp === row.timestamp) {
@@ -772,6 +1041,16 @@ async function handleHandoffApi(req, res) {
       const libraryDir = await getLibraryDir()
       const library = await readLibraryItems(libraryDir)
       if (library) {
+        let archivedItems = []
+        try {
+          archivedItems = await listArchivedLibraryItems()
+        } catch (error) {
+          await appendLog({
+            type: 'library-archive-read-error',
+            at: new Date().toISOString(),
+            error: errorInfo(error),
+          })
+        }
         sendJson(res, 200, {
           ok: true,
           preview: true,
@@ -781,10 +1060,12 @@ async function handleHandoffApi(req, res) {
             directory: library.directory,
             indexFile: library.indexFile,
             itemCount: library.items.length,
+            archivedCount: archivedItems.length,
             missingFiles: library.missingFiles,
             readOnly: false,
           },
           items: library.items,
+          archivedItems,
         })
         return
       }
@@ -794,6 +1075,7 @@ async function handleHandoffApi(req, res) {
         preview: true,
         mode: 'demo',
         source: 'isolated demo store',
+        archivedItems: [],
         items: [
           {
             id: doc.id,
@@ -882,6 +1164,32 @@ async function handleHandoffApi(req, res) {
       const payload = await readJsonRequest(req)
       const libraryDir = await getLibraryDir()
       const result = await restoreLibraryBackup(libraryDir, payload)
+      sendJson(res, 200, result)
+    } catch (error) {
+      sendJson(res, Number(error?.statusCode) || 500, { ok: false, error: errorInfo(error) })
+    }
+    return
+  }
+  if (req.method === 'POST' && pathname === '/handoff/api/archive') {
+    try {
+      const payload = await readJsonRequest(req)
+      const libraryDir = await getLibraryDir()
+      const result = await archiveLibraryItem(libraryDir, {
+        id: payload?.id,
+        expectedRevision: payload?.expectedRevision,
+        reason: 'manual',
+      })
+      sendJson(res, 200, result)
+    } catch (error) {
+      sendJson(res, Number(error?.statusCode) || 500, { ok: false, error: errorInfo(error) })
+    }
+    return
+  }
+  if (req.method === 'POST' && pathname === '/handoff/api/restore-archive') {
+    try {
+      const payload = await readJsonRequest(req)
+      const libraryDir = await getLibraryDir()
+      const result = await restoreArchivedLibraryItem(libraryDir, payload)
       sendJson(res, 200, result)
     } catch (error) {
       sendJson(res, Number(error?.statusCode) || 500, { ok: false, error: errorInfo(error) })
@@ -1071,6 +1379,14 @@ export function apply(ctx) {
   ctx.effect(() => ctx.tools.register(libraryReadTool))
   ctx.effect(() => ctx.tools.register(librarySaveTool))
   ctx.effect(() => ctx.commands.register(commandDefinition))
+  ctx.effect(() => {
+    const initial = setTimeout(() => void runAutoArchiveSweep(), 1500)
+    const timer = setInterval(() => void runAutoArchiveSweep(), 60 * 60 * 1000)
+    return () => {
+      clearTimeout(initial)
+      clearInterval(timer)
+    }
+  })
   const webServer = ctx.get('webServer')
   if (webServer) {
     ctx.effect(() =>

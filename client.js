@@ -41,6 +41,14 @@ window.__ModuleLoader__.load({
       return '面板编辑（无对话）'
     }
 
+    function librarySourceLabel(item) {
+      if (item.lastSessionTitle) return item.lastSessionTitle
+      if (item.updatedVia === 'legacy-index') return '未记录（旧数据）'
+      if (item.updatedVia === 'handoff') return '通过 /handoff 的对话更新'
+      if (item.updatedVia === 'panel') return '面板编辑（无对话）'
+      return item.lastSessionTitle || '未记录（旧数据）'
+    }
+
     const styles = {
       page: {
         boxSizing: 'border-box',
@@ -97,6 +105,47 @@ window.__ModuleLoader__.load({
         fontSize: 13,
         cursor: 'pointer',
       },
+      primaryButton: {
+        appearance: 'none',
+        border: '1px solid var(--dsw-alias-brand-primary)',
+        background: 'var(--dsw-alias-bg-layer-1)',
+        color: 'var(--dsw-alias-brand-primary)',
+        borderRadius: 8,
+        padding: '6px 14px',
+        font: 'inherit',
+        fontSize: 13,
+        fontWeight: 600,
+        cursor: 'pointer',
+      },
+      field: { display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 14 },
+      fieldLabel: { color: 'var(--dsw-alias-label-primary)', fontSize: 13, fontWeight: 600 },
+      fieldHint: { color: 'var(--dsw-alias-label-secondary)', fontSize: 12, lineHeight: '18px', fontWeight: 400 },
+      input: {
+        boxSizing: 'border-box',
+        width: '100%',
+        border: '1px solid var(--dsw-alias-border-l2)',
+        background: 'var(--dsw-alias-bg-base)',
+        color: 'var(--dsw-alias-label-primary)',
+        borderRadius: 8,
+        padding: '10px 12px',
+        font: 'inherit',
+        fontSize: 14,
+        lineHeight: '22px',
+      },
+      textarea: {
+        boxSizing: 'border-box',
+        width: '100%',
+        border: '1px solid var(--dsw-alias-border-l2)',
+        background: 'var(--dsw-alias-bg-base)',
+        color: 'var(--dsw-alias-label-primary)',
+        borderRadius: 8,
+        padding: '10px 12px',
+        font: 'inherit',
+        fontSize: 14,
+        lineHeight: '22px',
+        resize: 'vertical',
+      },
+      actions: { display: 'flex', alignItems: 'center', gap: 10, marginTop: 4, flexWrap: 'wrap' },
       card: {
         border: '1px solid var(--dsw-alias-border-l1)',
         background: 'var(--dsw-alias-bg-layer-1)',
@@ -139,6 +188,8 @@ window.__ModuleLoader__.load({
     function HandoffPanel() {
       const [state, setState] = useState({ status: 'loading', items: [], mode: 'demo', library: null, error: null })
       const [refreshing, setRefreshing] = useState(false)
+      const [editor, setEditor] = useState(null)
+      const pageRef = React.useRef(null)
 
       const load = useCallback(async () => {
         try {
@@ -173,23 +224,208 @@ window.__ModuleLoader__.load({
         return () => clearInterval(timer)
       }, [load])
 
+      useEffect(() => {
+        if (editor && pageRef.current) pageRef.current.scrollTo({ top: 0, behavior: 'smooth' })
+      }, [editor?.id])
+
       const onRefresh = async () => {
         setRefreshing(true)
         await load()
         setRefreshing(false)
       }
 
+      const openEditor = async (item) => {
+        setEditor({ status: 'loading', id: item.id, name: item.name || item.title, error: null })
+        try {
+          const response = await fetch('/handoff/api/item?id=' + encodeURIComponent(item.id), {
+            method: 'GET',
+            credentials: 'same-origin',
+            headers: { accept: 'application/json' },
+          })
+          const payload = await response.json().catch(() => null)
+          if (!response.ok || payload?.ok !== true) {
+            throw new Error(payload?.error?.message ?? payload?.error ?? `HTTP ${response.status}`)
+          }
+          const doc = payload.item
+          setEditor({
+            status: 'ready',
+            id: doc.id,
+            name: doc.name || doc.title,
+            title: doc.title || '',
+            summary: doc.summary || '',
+            content: doc.content || '',
+            expectedRevision: doc.revision,
+            error: null,
+          })
+        } catch (error) {
+          setEditor({
+            status: 'error',
+            id: item.id,
+            name: item.name || item.title,
+            error: String(error?.message ?? error),
+          })
+        }
+      }
+
+      const closeEditor = () => setEditor(null)
+
+      const saveEditor = async () => {
+        if (!editor || editor.status === 'saving') return
+        setEditor((current) => ({ ...current, status: 'saving', error: null }))
+        try {
+          const response = await fetch('/handoff/api/save', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json', accept: 'application/json' },
+            body: JSON.stringify({
+              id: editor.id,
+              title: editor.title,
+              summary: editor.summary,
+              content: editor.content,
+              expectedRevision: editor.expectedRevision,
+            }),
+          })
+          const payload = await response.json().catch(() => null)
+          if (!response.ok || payload?.ok !== true) {
+            throw new Error(payload?.error?.message ?? payload?.error ?? `HTTP ${response.status}`)
+          }
+          await load()
+          setEditor(null)
+        } catch (error) {
+          setEditor((current) => ({ ...current, status: 'ready', error: String(error?.message ?? error) }))
+        }
+      }
+
       const isLibrary = state.mode === 'library'
       const leadText = isLibrary
-        ? '本机交接单库的只读预览：显示序号、名称、内容简述、最后更新时间和最后更新来源。编辑、备份恢复、归档还没有接入这个预览页。'
+        ? '本机交接单库：显示序号、名称、内容简述、最后更新时间等。点“编辑”可以修改标题、内容简述和 Markdown 正文。'
         : '这是交接单插件的早期预览：左侧入口和 /handoff 演示流程已经接通。真实交接单、编辑、备份、归档还没有接入；本页只显示隔离的演示条目，不会读取或改动真实交接单。'
       const noticeText = isLibrary
-        ? '数据来自本机已配置的交接单目录，本页只读，不会改动真实文件、_index.md 或 AGENTS.md。/handoff 目前仍只更新隔离演示数据，尚未接真实交接单。'
+        ? '保存时只改对应交接单和 _index.md，并在写入前备份当前版本（每个条目最多留 3 份）。不会改 AGENTS.md。/handoff 目前仍只操作隔离演示数据，尚未接真实交接单。'
         : '已验证：左侧入口能打开本页，页面能读取演示条目。真实交接单列表、编辑、备份、归档、搜索还没有迁入，请不要把它当作正式的交接单面板。'
+
+      const updateEditorField = (field) => (event) => {
+        const value = event.target.value
+        setEditor((current) => (current ? { ...current, [field]: value } : current))
+      }
+
+      const editorView = editor
+        ? h(
+            'div',
+            { style: { ...styles.card, marginBottom: 18 }, 'data-handoff-editor': true },
+            h(
+              'div',
+              { style: styles.sectionHead },
+              h(
+                'h2',
+                { style: styles.sectionTitle },
+                editor.status === 'loading'
+                  ? '正在读取…'
+                  : editor.status === 'error'
+                    ? '无法编辑'
+                    : (editor.status === 'saving' ? '保存中…' : '编辑：' + (editor.name || '')),
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  style: styles.button,
+                  disabled: editor.status === 'saving',
+                  onClick: closeEditor,
+                },
+                '返回列表',
+              ),
+            ),
+            editor.status === 'loading'
+              ? h('div', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 13 } }, '正在读取完整内容…')
+              : null,
+            editor.status === 'error'
+              ? h('div', { style: styles.error, role: 'alert' }, '读取失败：' + (editor.error ?? '未知错误'))
+              : null,
+            editor.status === 'ready' || editor.status === 'saving'
+              ? h(
+                  React.Fragment,
+                  null,
+                  editor.error
+                    ? h('div', { style: { ...styles.error, marginBottom: 12 }, role: 'alert' }, '保存失败：' + editor.error)
+                    : null,
+                  h(
+                    'label',
+                    { style: styles.field },
+                    h('span', { style: styles.fieldLabel }, '标题'),
+                    h('span', { style: styles.fieldHint }, '写入正文第一行的 # 标题。'),
+                    h('input', {
+                      type: 'text',
+                      style: styles.input,
+                      maxLength: 200,
+                      value: editor.title,
+                      disabled: editor.status === 'saving',
+                      onChange: updateEditorField('title'),
+                    }),
+                  ),
+                  h(
+                    'label',
+                    { style: styles.field },
+                    h('span', { style: styles.fieldLabel }, '内容简述'),
+                    h('span', { style: styles.fieldHint }, '写入 _index.md 对应行的“现状”字段。'),
+                    h('textarea', {
+                      style: styles.textarea,
+                      rows: 3,
+                      value: editor.summary,
+                      disabled: editor.status === 'saving',
+                      onChange: updateEditorField('summary'),
+                    }),
+                  ),
+                  h(
+                    'label',
+                    { style: styles.field },
+                    h('span', { style: styles.fieldLabel }, '正文（Markdown，不含一级标题）'),
+                    h('span', { style: styles.fieldHint }, '保存时会把上面的标题与这里的内容重新拼成完整话题文件。'),
+                    h('textarea', {
+                      style: { ...styles.textarea, minHeight: 320 },
+                      rows: 14,
+                      value: editor.content,
+                      disabled: editor.status === 'saving',
+                      onChange: updateEditorField('content'),
+                    }),
+                  ),
+                  h(
+                    'div',
+                    { style: styles.actions },
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        style: styles.primaryButton,
+                        disabled: editor.status === 'saving',
+                        onClick: () => void saveEditor(),
+                      },
+                      editor.status === 'saving' ? '保存中…' : '保存修改',
+                    ),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        style: styles.button,
+                        disabled: editor.status === 'saving',
+                        onClick: closeEditor,
+                      },
+                      '取消',
+                    ),
+                    h(
+                      'span',
+                      { style: styles.fieldHint },
+                      '保存前会先给当前版本留备份；索引或文件被别处改过时会拒绝覆盖。',
+                    ),
+                  ),
+                )
+              : null,
+          )
+        : null
 
       return h(
         'div',
-        { style: styles.page, 'data-handoff-panel': true },
+        { style: styles.page, 'data-handoff-panel': true, ref: pageRef },
         h(
           'div',
           { style: styles.inner },
@@ -197,7 +433,7 @@ window.__ModuleLoader__.load({
             'div',
             { style: styles.headerRow },
             h('h1', { style: styles.title }, '交接单'),
-            h('span', { style: styles.badge }, isLibrary ? '真实交接单 · 只读' : '早期预览'),
+            h('span', { style: styles.badge }, isLibrary ? '真实交接单 · 可编辑' : '早期预览'),
           ),
           h(
             'p',
@@ -209,10 +445,11 @@ window.__ModuleLoader__.load({
             { style: styles.notice },
             noticeText,
           ),
+          editorView,
           h(
             'div',
             { style: styles.sectionHead },
-            h('h2', { style: styles.sectionTitle }, isLibrary ? '本机交接单（只读）' : '隔离测试条目'),
+            h('h2', { style: styles.sectionTitle }, isLibrary ? '本机交接单' : '隔离测试条目'),
             h(
               'button',
               {
@@ -251,6 +488,17 @@ window.__ModuleLoader__.load({
                       { style: styles.itemTitle, title: item.title || item.name || '' },
                       item.name || item.title || '（未命名）',
                     ),
+                    isLibrary
+                      ? h(
+                          'button',
+                          {
+                            type: 'button',
+                            style: { ...styles.button, marginLeft: 'auto' },
+                            onClick: () => void openEditor(item),
+                          },
+                          '编辑',
+                        )
+                      : null,
                   ),
                   h('p', { style: styles.summary, title: item.summary || '' }, item.summary || '（无简述）'),
                   isLibrary && Array.isArray(item.keywords) && item.keywords.length > 0
@@ -277,7 +525,7 @@ window.__ModuleLoader__.load({
                       'span',
                       null,
                       isLibrary
-                        ? item.lastSessionTitle || '未记录（旧数据）'
+                        ? librarySourceLabel(item)
                         : updateSourceLabel(item.updatedVia),
                     ),
                     ...(item.revision != null
@@ -294,7 +542,7 @@ window.__ModuleLoader__.load({
             'div',
             { style: styles.footer },
             isLibrary
-              ? '数据目录：' + (state.library?.directory || '未配置') + '（本页只读；编辑与备份尚未接入这个预览页）'
+              ? '数据目录：' + (state.library?.directory || '未配置') + '（保存自动备份，最多保留 3 份）'
               : '演示数据目录：~/.dsh/handoff/test-store（可用 DSH_HANDOFF_DATA_DIR 覆盖）。真实交接单尚未接入。',
           ),
         ),

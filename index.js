@@ -1,4 +1,5 @@
 import { promises as fs } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -24,6 +25,9 @@ const TEST_ITEM_ID = 'probe-0001'
 const TEST_ITEM_FILE = path.join(TEST_ITEM_DIR, TEST_ITEM_ID + '.json')
 const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json')
 const DEFAULT_LIBRARY_DIR = path.join(DATA_DIR, 'library')
+const LIBRARY_STATE_FILE = path.join(DATA_DIR, 'library-state.json')
+const LIBRARY_BACKUP_DIR = path.join(DATA_DIR, 'library-backups')
+const MAX_LIBRARY_BACKUPS = 3
 
 export const inject = ['tools', 'commands']
 
@@ -140,7 +144,7 @@ async function getLibraryDir() {
     return path.resolve(fromEnvironment.trim())
   }
   try {
-    const settings = JSON.parse(await fs.readFile(SETTINGS_FILE, 'utf8'))
+    const settings = JSON.parse((await fs.readFile(SETTINGS_FILE, 'utf8')).replace(/^\uFEFF/, ''))
     if (typeof settings?.libraryDir === 'string' && settings.libraryDir.trim()) {
       const raw = settings.libraryDir.trim()
       return path.isAbsolute(raw) ? raw : path.resolve(DATA_DIR, raw)
@@ -208,7 +212,35 @@ function readLegacyIndexRow(line) {
   }
 }
 
-async function readLibraryItems(libraryDir) {
+function formatLibraryTimestamp(date = new Date()) {
+  const two = (value) => String(value).padStart(2, '0')
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(date.getHours())}:${two(date.getMinutes())}`
+}
+
+function sha256Hex(text) {
+  return createHash('sha256').update(text, 'utf8').digest('hex')
+}
+
+function splitTitleFromBody(body) {
+  const text = String(body ?? '').replace(/^\uFEFF/, '')
+  const lines = text.split(/\r?\n/)
+  let index = 0
+  while (index < lines.length && lines[index].trim() === '') index += 1
+  const heading = index < lines.length ? /^#\s+(.+?)\s*$/.exec(lines[index]) : null
+  if (heading) {
+    return {
+      title: heading[1].trim(),
+      content: lines.slice(index + 1).join('\n').replace(/^\n+/, ''),
+    }
+  }
+  return { title: null, content: text.replace(/^\n+/, '') }
+}
+
+function composeLibraryBody(title, content) {
+  return `# ${String(title).trim()}\n\n${String(content).replace(/^\r?\n+/, '').trimEnd()}\n`
+}
+
+async function readLibraryIndex(libraryDir) {
   const indexFile = path.join(libraryDir, '_index.md')
   let indexText
   try {
@@ -217,10 +249,13 @@ async function readLibraryItems(libraryDir) {
     if (error?.code === 'ENOENT') return null
     throw error
   }
-
-  const items = []
+  indexText = indexText.replace(/^\uFEFF/, '')
+  const eol = indexText.includes('\r\n') ? '\r\n' : '\n'
+  const lines = indexText.split(/\r?\n/)
+  const entries = []
   let inTopics = false
-  for (const line of indexText.split(/\r?\n/)) {
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]
     if (/^##\s+/.test(line)) {
       inTopics = line.includes('话题清单')
       continue
@@ -228,6 +263,277 @@ async function readLibraryItems(libraryDir) {
     if (!inTopics) continue
     const row = readLegacyIndexRow(line)
     if (!row) continue
+    entries.push({ ...row, indexLine: line, indexLineNumber: index })
+  }
+  return { directory: libraryDir, indexFile, indexText, eol, lines, entries }
+}
+
+async function loadLibraryState() {
+  try {
+    const parsed = JSON.parse((await fs.readFile(LIBRARY_STATE_FILE, 'utf8')).replace(/^\uFEFF/, ''))
+    if (parsed && typeof parsed.items === 'object' && parsed.items !== null) {
+      return { version: 1, items: parsed.items }
+    }
+  } catch (error) {
+    if (error?.code !== 'ENOENT') {
+      await appendLog({
+        type: 'library-state-read-error',
+        at: new Date().toISOString(),
+        error: errorInfo(error),
+      })
+    }
+  }
+  return { version: 1, items: {} }
+}
+
+async function saveLibraryState(state) {
+  await fs.mkdir(DATA_DIR, { recursive: true })
+  const tempFile = LIBRARY_STATE_FILE + '.tmp-' + process.pid + '-' + randomUUID()
+  await fs.writeFile(tempFile, JSON.stringify(state, null, 2) + '\n', 'utf8')
+  await fs.rename(tempFile, LIBRARY_STATE_FILE)
+}
+
+function libraryBackupDirectory(itemId) {
+  return path.join(LIBRARY_BACKUP_DIR, encodeURIComponent(itemId))
+}
+
+async function listLibraryBackups(itemId) {
+  const dir = libraryBackupDirectory(itemId)
+  let names
+  try {
+    names = await fs.readdir(dir)
+  } catch (error) {
+    if (error?.code === 'ENOENT') return []
+    throw error
+  }
+  return names.filter((name) => name.endsWith('.json')).sort()
+}
+
+async function pruneLibraryBackups(itemId) {
+  const names = await listLibraryBackups(itemId)
+  const extra = names.slice(0, Math.max(0, names.length - MAX_LIBRARY_BACKUPS))
+  for (const name of extra) {
+    await fs.unlink(path.join(libraryBackupDirectory(itemId), name))
+  }
+  return extra.length
+}
+
+async function createLibraryBackup(itemId, snapshot) {
+  const dir = libraryBackupDirectory(itemId)
+  await fs.mkdir(dir, { recursive: true })
+  const name = `${stamp()}-${randomUUID().slice(0, 8)}.json`
+  await fs.writeFile(path.join(dir, name), JSON.stringify(snapshot, null, 2) + '\n', {
+    encoding: 'utf8',
+    flag: 'wx',
+  })
+  let pruned = 0
+  try {
+    pruned = await pruneLibraryBackups(itemId)
+  } catch (error) {
+    await appendLog({
+      type: 'library-backup-prune-error',
+      at: new Date().toISOString(),
+      itemId,
+      error: errorInfo(error),
+    })
+  }
+  return { name, pruned }
+}
+
+function libraryMetaForItem(state, row) {
+  const meta = state.items?.[row.sourceFile]
+  if (meta && meta.stamp === row.timestamp) {
+    return {
+      updatedVia: meta.updatedVia ?? 'panel',
+      lastSessionTitle: meta.lastSessionTitle ?? null,
+      lastSessionId: meta.lastSessionId ?? null,
+    }
+  }
+  return { updatedVia: 'legacy-index', lastSessionTitle: null, lastSessionId: null }
+}
+
+function libraryRevision(indexLine, body) {
+  return sha256Hex(indexLine + '\0' + body)
+}
+
+async function readLibraryItem(libraryDir, id) {
+  const index = await readLibraryIndex(libraryDir)
+  if (!index) {
+    const error = new Error('交接单库不存在或缺少 _index.md')
+    error.statusCode = 404
+    throw error
+  }
+  const entry = index.entries.find((item) => item.sourceFile === id || item.name === id)
+  if (!entry) {
+    const error = new Error(`未找到交接单：${id}`)
+    error.statusCode = 404
+    throw error
+  }
+  const topicFile = path.join(libraryDir, entry.sourceFile)
+  let body
+  try {
+    body = await fs.readFile(topicFile, 'utf8')
+  } catch (error) {
+    if (error?.code === 'ENOENT') {
+      const missing = new Error(`索引列了 ${entry.sourceFile}，但文件不存在`)
+      missing.statusCode = 404
+      throw missing
+    }
+    throw error
+  }
+  const state = await loadLibraryState()
+  const meta = libraryMetaForItem(state, entry)
+  const parts = splitTitleFromBody(body)
+  return {
+    id: entry.sourceFile,
+    seq: index.entries.indexOf(entry) + 1,
+    name: entry.name,
+    title: cleanLegacyText(parts.title) || entry.name,
+    summary: cleanLegacyText(entry.summary),
+    keywords: entry.keywords,
+    todo: cleanLegacyText(entry.todo),
+    content: parts.content,
+    updatedAt: legacyTimestampToIso(entry.timestamp),
+    updatedVia: meta.updatedVia,
+    lastSessionTitle: meta.lastSessionTitle,
+    revision: libraryRevision(entry.indexLine, body),
+    indexLine: entry.indexLine,
+    sourceFile: entry.sourceFile,
+  }
+}
+
+async function saveLibraryItem(libraryDir, args, meta = {}) {
+  const id = String(args?.id ?? '').trim()
+  const title = String(args?.title ?? '').trim()
+  const summary = String(args?.summary ?? '').trim()
+  const content = String(args?.content ?? '').replace(/^\r?\n+/, '').trimEnd()
+  const expectedRevision = String(args?.expectedRevision ?? '')
+  if (!id) throw Object.assign(new Error('缺少交接单 id'), { statusCode: 400 })
+  if (!title) throw Object.assign(new Error('标题不能为空'), { statusCode: 400 })
+  if (!summary) throw Object.assign(new Error('内容简述不能为空'), { statusCode: 400 })
+  if (!content.trim()) throw Object.assign(new Error('正文不能为空'), { statusCode: 400 })
+
+  const index = await readLibraryIndex(libraryDir)
+  if (!index) throw Object.assign(new Error('交接单库不存在或缺少 _index.md'), { statusCode: 404 })
+  const entry = index.entries.find((item) => item.sourceFile === id || item.name === id)
+  if (!entry) throw Object.assign(new Error(`未找到交接单：${id}`), { statusCode: 404 })
+  const topicFile = path.join(libraryDir, entry.sourceFile)
+  let oldBody
+  try {
+    oldBody = await fs.readFile(topicFile, 'utf8')
+  } catch (error) {
+    if (error?.code === 'ENOENT') throw Object.assign(new Error(`正文文件不存在：${entry.sourceFile}`), { statusCode: 404 })
+    throw error
+  }
+  const currentRevision = libraryRevision(entry.indexLine, oldBody)
+  if (!expectedRevision || expectedRevision !== currentRevision) {
+    const error = new Error('REVISION_MISMATCH: 文件或索引已被修改，请刷新后重试')
+    error.statusCode = 409
+    throw error
+  }
+
+  const timestamp = formatLibraryTimestamp()
+  const newBody = composeLibraryBody(title, content)
+  const oldParts = entry.indexLine.split(' | ')
+  if (oldParts.length !== 5) {
+    throw Object.assign(new Error('索引行格式不是 5 段，暂不自动改写'), { statusCode: 400 })
+  }
+  oldParts[2] = '现状：' + summary
+  oldParts[4] = timestamp
+  const newLine = oldParts.join(' | ')
+  const newLines = [...index.lines]
+  newLines[entry.indexLineNumber] = newLine
+  for (let i = 0; i < newLines.length; i += 1) {
+    if (newLines[i].startsWith('> 最后更新：')) {
+      newLines[i] = '> 最后更新：' + timestamp
+      break
+    }
+  }
+  const newIndexText = newLines.join(index.eol)
+  const oldPartsTitle = splitTitleFromBody(oldBody)
+  const stateBefore = await loadLibraryState()
+  const metaBefore = libraryMetaForItem(stateBefore, entry)
+  const backup = await createLibraryBackup(entry.sourceFile, {
+    version: 1,
+    itemId: entry.sourceFile,
+    capturedAt: new Date().toISOString(),
+    reason: meta.reason ?? 'before-save',
+    title: cleanLegacyText(oldPartsTitle.title) || entry.name,
+    summaryRaw: entry.summary,
+    keywords: entry.keywords,
+    todo: entry.todo,
+    body: oldBody,
+    indexLine: entry.indexLine,
+    timestamp: entry.timestamp,
+    updatedVia: metaBefore.updatedVia,
+    lastSessionTitle: metaBefore.lastSessionTitle,
+    lastSessionId: metaBefore.lastSessionId,
+  })
+
+  const bodyTemp = topicFile + '.handoff-tmp-' + process.pid + '-' + randomUUID()
+  const indexTemp = index.indexFile + '.handoff-tmp-' + process.pid + '-' + randomUUID()
+  try {
+    await fs.writeFile(bodyTemp, newBody, 'utf8')
+    await fs.writeFile(indexTemp, newIndexText, 'utf8')
+    await fs.rename(bodyTemp, topicFile)
+    try {
+      await fs.rename(indexTemp, index.indexFile)
+    } catch (error) {
+      try {
+        await fs.writeFile(topicFile, oldBody, 'utf8')
+      } catch (rollbackError) {
+        await appendLog({
+          type: 'library-save-rollback-error',
+          at: new Date().toISOString(),
+          itemId: entry.sourceFile,
+          error: errorInfo(rollbackError),
+        })
+      }
+      throw error
+    }
+  } finally {
+    await fs.rm(bodyTemp, { force: true }).catch(() => {})
+    await fs.rm(indexTemp, { force: true }).catch(() => {})
+  }
+
+  const newRevision = libraryRevision(newLine, newBody)
+  const state = await loadLibraryState()
+  state.items[entry.sourceFile] = {
+    stamp: timestamp,
+    updatedAt: new Date().toISOString(),
+    updatedVia: meta.via ?? 'panel',
+    lastSessionTitle: meta.lastSessionTitle ?? null,
+    lastSessionId: meta.lastSessionId ?? null,
+  }
+  await saveLibraryState(state)
+  await appendLog({
+    type: 'library-save',
+    at: new Date().toISOString(),
+    itemId: entry.sourceFile,
+    fromRevision: currentRevision,
+    toRevision: newRevision,
+    timestamp,
+    source: meta.via ?? 'panel',
+    backup: backup.name,
+  })
+  return {
+    ok: true,
+    id: entry.sourceFile,
+    revision: newRevision,
+    updatedAt: new Date().toISOString(),
+    title,
+    summary,
+    backup: backup.name,
+    backupsPruned: backup.pruned,
+  }
+}
+
+async function readLibraryItems(libraryDir) {
+  const index = await readLibraryIndex(libraryDir)
+  if (!index) return null
+  const state = await loadLibraryState()
+  const items = []
+  for (const row of index.entries) {
     const topicFile = path.join(libraryDir, row.sourceFile)
     let fileBody = null
     let missing = false
@@ -240,18 +546,19 @@ async function readLibraryItems(libraryDir) {
         throw error
       }
     }
-    const heading = fileBody === null ? null : /^#\s+(.+)$/m.exec(fileBody)?.[1] ?? null
+    const parsed = fileBody === null ? { title: null } : splitTitleFromBody(fileBody)
+    const meta = libraryMetaForItem(state, row)
     items.push({
       id: row.sourceFile,
       seq: items.length + 1,
       name: row.name,
-      title: cleanLegacyText(heading) || row.name,
+      title: cleanLegacyText(parsed.title) || row.name,
       summary: cleanLegacyText(row.summary) || '（索引里没有现状说明）',
       keywords: row.keywords,
       todo: cleanLegacyText(row.todo),
       updatedAt: legacyTimestampToIso(row.timestamp),
-      updatedVia: 'legacy-index',
-      lastSessionTitle: null,
+      updatedVia: meta.updatedVia,
+      lastSessionTitle: meta.lastSessionTitle,
       revision: null,
       status: 'active',
       sourceFile: row.sourceFile,
@@ -260,7 +567,7 @@ async function readLibraryItems(libraryDir) {
   }
   return {
     directory: libraryDir,
-    indexFile,
+    indexFile: index.indexFile,
     items,
     missingFiles: items.filter((item) => item.missing).map((item) => item.sourceFile),
   }
@@ -284,12 +591,32 @@ function isSameOriginRequest(req) {
   }
 }
 
+async function readJsonRequest(req, maxBytes = 2 * 1024 * 1024) {
+  const chunks = []
+  let total = 0
+  for await (const chunk of req) {
+    total += chunk.length
+    if (total > maxBytes) {
+      throw Object.assign(new Error('请求体过大'), { statusCode: 413 })
+    }
+    chunks.push(chunk)
+  }
+  const text = Buffer.concat(chunks).toString('utf8')
+  if (!text.trim()) throw Object.assign(new Error('请求体为空'), { statusCode: 400 })
+  try {
+    return JSON.parse(text)
+  } catch {
+    throw Object.assign(new Error('请求体不是合法的 JSON'), { statusCode: 400 })
+  }
+}
+
 async function handleHandoffApi(req, res) {
   if (!isSameOriginRequest(req)) {
     sendJson(res, 403, { ok: false, error: 'cross-origin request refused' })
     return
   }
-  const pathname = new URL(req.url ?? '/', 'http://dsh.internal').pathname.replace(/\/+$/, '')
+  const requestUrl = new URL(req.url ?? '/', 'http://dsh.internal')
+  const pathname = requestUrl.pathname.replace(/\/+$/, '')
   if (req.method === 'GET' && pathname === '/handoff/api/overview') {
     try {
       const libraryDir = await getLibraryDir()
@@ -299,13 +626,13 @@ async function handleHandoffApi(req, res) {
           ok: true,
           preview: true,
           mode: 'library',
-          readOnly: true,
+          readOnly: false,
           library: {
             directory: library.directory,
             indexFile: library.indexFile,
             itemCount: library.items.length,
             missingFiles: library.missingFiles,
-            readOnly: true,
+            readOnly: false,
           },
           items: library.items,
         })
@@ -338,6 +665,33 @@ async function handleHandoffApi(req, res) {
   }
   if (req.method === 'GET' && pathname === '/handoff/api/health') {
     sendJson(res, 200, { ok: true, preview: true })
+    return
+  }
+  if (req.method === 'GET' && pathname === '/handoff/api/item') {
+    try {
+      const id = requestUrl.searchParams.get('id')
+      if (!id) throw Object.assign(new Error('缺少 id 参数'), { statusCode: 400 })
+      const libraryDir = await getLibraryDir()
+      const item = await readLibraryItem(libraryDir, id)
+      sendJson(res, 200, { ok: true, item })
+    } catch (error) {
+      sendJson(res, Number(error?.statusCode) || 500, { ok: false, error: errorInfo(error) })
+    }
+    return
+  }
+  if (req.method === 'POST' && pathname === '/handoff/api/save') {
+    try {
+      const payload = await readJsonRequest(req)
+      const libraryDir = await getLibraryDir()
+      const result = await saveLibraryItem(libraryDir, payload, {
+        via: 'panel',
+        lastSessionTitle: null,
+        lastSessionId: null,
+      })
+      sendJson(res, 200, result)
+    } catch (error) {
+      sendJson(res, Number(error?.statusCode) || 500, { ok: false, error: errorInfo(error) })
+    }
     return
   }
   sendJson(res, 404, { ok: false, error: 'unknown handoff API route' })

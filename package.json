@@ -1,6 +1,6 @@
 {
   "name": "dsh-handoff",
-  "version": "0.1.0-alpha.3",
+  "version": "0.1.0-alpha.4",
   "private": true,
   "type": "module",
   "description": "Early preview of a native handoff plugin for DeepSeek Harness: a sidebar panel and a self-contained /handoff demo loop.",

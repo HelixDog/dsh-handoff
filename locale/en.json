@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Handoff",
-    "description": "Early preview: adds a Handoff panel that can view and edit real handoffs with pre-save backups and conflict checks, plus a standalone /handoff demo loop that does not depend on AGENTS.md. Model-driven writes to real handoffs are not implemented yet.",
+    "description": "Early preview: a Handoff panel that can view and edit real handoffs with pre-save backups and conflict checks, plus `/handoff <topic>` for the current agent to summarize and save a real handoff. Does not depend on AGENTS.md.",
     "detail": "docs/DETAIL.md"
   }
 }

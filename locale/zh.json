@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "交接单",
-    "description": "早期预览：在左侧导航增加“交接单”面板，可查看并编辑真实交接单（写前备份、并发冲突保护），并提供不依赖 AGENTS.md 的 /handoff 演示流程。真实交接单的 /handoff 自动写回尚未接入。",
+    "description": "早期预览：在左侧导航增加“交接单”面板，可查看并编辑真实交接单（写前备份、并发冲突保护），并可用 /handoff 话题名 让当前模型总结并保存。不依赖 AGENTS.md。",
     "detail": "docs/DETAIL.md"
   }
 }

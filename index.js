@@ -27,9 +27,12 @@ const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json')
 const DEFAULT_LIBRARY_DIR = path.join(DATA_DIR, 'library')
 const LIBRARY_STATE_FILE = path.join(DATA_DIR, 'library-state.json')
 const LIBRARY_BACKUP_DIR = path.join(DATA_DIR, 'library-backups')
+const LIBRARY_BINDINGS_FILE = path.join(DATA_DIR, 'library-bindings.json')
 const MAX_LIBRARY_BACKUPS = 3
 
 export const inject = ['tools', 'commands']
+
+let activeContext = null
 
 function stamp() {
   return new Date().toISOString().replace(/[-:.TZ]/g, '')
@@ -528,6 +531,82 @@ async function saveLibraryItem(libraryDir, args, meta = {}) {
   }
 }
 
+async function loadLibraryBindings() {
+  try {
+    const parsed = JSON.parse((await fs.readFile(LIBRARY_BINDINGS_FILE, 'utf8')).replace(/^\uFEFF/, ''))
+    if (parsed && typeof parsed.sessions === 'object' && parsed.sessions !== null) {
+      return { version: 1, sessions: parsed.sessions }
+    }
+  } catch (error) {
+    if (error?.code !== 'ENOENT') {
+      await appendLog({
+        type: 'library-bindings-read-error',
+        at: new Date().toISOString(),
+        error: errorInfo(error),
+      })
+    }
+  }
+  return { version: 1, sessions: {} }
+}
+
+async function saveLibraryBindings(bindings) {
+  await fs.mkdir(DATA_DIR, { recursive: true })
+  const tempFile = LIBRARY_BINDINGS_FILE + '.tmp-' + process.pid + '-' + randomUUID()
+  await fs.writeFile(tempFile, JSON.stringify(bindings, null, 2) + '\n', 'utf8')
+  await fs.rename(tempFile, LIBRARY_BINDINGS_FILE)
+}
+
+async function setLibraryBinding(sessionId, itemId) {
+  if (!sessionId) return
+  const bindings = await loadLibraryBindings()
+  if (bindings.sessions[sessionId] === itemId) return
+  bindings.sessions[sessionId] = itemId
+  await saveLibraryBindings(bindings)
+}
+
+function findExplicitLibraryTarget(rawText, entries) {
+  const text = String(rawText ?? '').trim()
+  if (!text) return null
+  const candidates = []
+  for (const entry of entries) {
+    for (const token of [entry.sourceFile, entry.name]) {
+      if (!token || !text.startsWith(token)) continue
+      const next = text.charAt(token.length)
+      if (next !== '' && !/[\s,，.。:：;；]/.test(next)) continue
+      candidates.push({
+        entry,
+        token,
+        extra: text.slice(token.length).replace(/^[\s,，.。:：;；-]+/, '').trim(),
+      })
+    }
+  }
+  candidates.sort((left, right) => right.token.length - left.token.length)
+  return candidates[0] ?? null
+}
+
+function sessionTitleOf(ctx, agent) {
+  try {
+    return ctx.get('sessionTitle')?.get?.(agent?.session)?.title ?? null
+  } catch {
+    return null
+  }
+}
+
+function buildLibraryHandoffPrompt(entry, extra) {
+  const id = JSON.stringify(entry.sourceFile)
+  return [
+    '【交接单更新任务】',
+    `目标：本机真实交接单《${entry.name}》（文件 ${entry.sourceFile}）。`,
+    '请只操作这一份交接单，不要改其他交接单或索引。',
+    '步骤：',
+    `1. 调用 handoff_library_read，id=${id}，读取完整 title、summary、content、revision。不要用普通 read 工具代替。`,
+    '2. 根据读到的整份内容和下面的“本轮补充”，重写 title、summary、content。保留原有重要经验、踩坑、关键路径和已确认结论，不要整份丢弃，也不要只写本轮。',
+    `3. 调用 handoff_library_save，id=${id}，expectedRevision 用第 1 步读到的 revision，提交 title、summary、content；content 不包含一级标题。`,
+    '4. 完成后只汇报 handoff_library_save 返回的实际 revision、标题、简述。',
+    '本轮补充：' + (extra || '请根据本对话目前的进展总结并更新这份交接单。'),
+  ].join('\n')
+}
+
 async function readLibraryItems(libraryDir) {
   const index = await readLibraryIndex(libraryDir)
   if (!index) return null
@@ -755,23 +834,94 @@ const saveTool = jsonTool({
   },
 })
 
+const libraryReadTool = jsonTool({
+  name: 'handoff_library_read',
+  description: '读取一份真实交接单的完整内容（标题、内容简述、正文、修订号）。id 可以是文件名（如 酒馆.md）或名称（如 酒馆）。只读，不修改文件。',
+  properties: {
+    id: { type: 'string', description: '要读取的真实交接单文件名或名称，例如 酒馆.md 或 酒馆' },
+  },
+  required: ['id'],
+  async execute(args) {
+    return readLibraryItem(await getLibraryDir(), args.id)
+  },
+})
+
+const librarySaveTool = jsonTool({
+  name: 'handoff_library_save',
+  description: '保存对真实交接单的修改。必须基于刚读到的 revision；写入前备份当前版本、更新对应索引行；索引或文件被别人改过时拒绝覆盖。只操作这一份交接单。',
+  properties: {
+    id: { type: 'string', description: '真实交接单文件名（索引里的文件名）' },
+    title: { type: 'string', description: '根据更新后的全文重写的新标题（写入正文第一行 H1）' },
+    summary: { type: 'string', description: '根据更新后的全文重写的新内容简述（写入索引的现状字段）' },
+    content: { type: 'string', description: '不含一级标题的完整 Markdown 正文' },
+    expectedRevision: { type: 'string', description: '读取时拿到的 revision 字符串；与当前不一致会拒绝写入' },
+  },
+  required: ['id', 'title', 'summary', 'content', 'expectedRevision'],
+  async execute(args, exec) {
+    const lastSessionTitle = sessionTitleOf(activeContext, exec?.agent)
+    const lastSessionId = exec?.agent?.id ?? null
+    return saveLibraryItem(await getLibraryDir(), args, {
+      via: 'handoff',
+      lastSessionTitle,
+      lastSessionId,
+    })
+  },
+})
+
 const commandDefinition = {
   name: 'handoff',
-  description: '早期预览：让当前对话读取演示交接单、重写标题与简述并调用插件工具保存（会发起新一轮模型调用，可能计费）',
-  input: { hint: '[本轮补充说明]' },
+  description: '总结并更新当前对话绑定的真实交接单；首次用 /handoff <话题名>，同一对话后续可省略，会发起新一轮模型调用并照常计费',
+  input: { hint: '[话题名] [本轮补充说明]' },
   async handler({ agent, rawInput }) {
-    const extra = String(rawInput ?? '').trim() || '这是 /handoff 的演示：请根据读到的全文和本轮补充更新演示交接单。'
-    const prompt = [
-      '【交接单插件 · 早期预览演示】',
-      '这是一次隔离演示。只操作演示条目 probe-0001，不要碰真实交接单，也不要调用 handoff_read / handoff_save 之外的任何工具。',
-      '步骤：',
-      '1. 调用 handoff_read，id="probe-0001"，读取完整 title、summary、body、revision。',
-      '2. 根据读到的完整内容加上“用户补充”，更新完整正文；保留原有重要信息，并根据更新后的全文重写 title 和 summary。',
-      '3. 调用 handoff_save，id="probe-0001"，expectedRevision 用第 1 步读到的 revision，提交 title、summary、body。',
-      '4. 不再调用其它工具。最终只汇报 handoff_save 返回的实际 revision、title、summary。',
-      '用户补充：' + extra,
-    ].join('\n')
+    const raw = String(rawInput ?? '').trim()
     try {
+      const libraryDir = await getLibraryDir()
+      const index = await readLibraryIndex(libraryDir)
+      if (index && index.entries.length > 0) {
+        const bindings = await loadLibraryBindings()
+        const explicit = findExplicitLibraryTarget(raw, index.entries)
+        const boundId = agent?.id ? bindings.sessions?.[agent.id] : undefined
+        const entry = explicit?.entry ?? index.entries.find((item) => item.sourceFile === boundId)
+        if (!entry) {
+          const names = index.entries.map((item) => item.name).join('、')
+          return {
+            kind: 'error',
+            text: `请指定要更新的交接单，例如：/handoff 酒馆。可用：${names}。指定一次后，本对话后续可直接输入 /handoff。`,
+          }
+        }
+        if (explicit) await setLibraryBinding(agent?.id, entry.sourceFile)
+        const extra = explicit ? explicit.extra : raw
+        const prompt = buildLibraryHandoffPrompt(entry, extra)
+        await agent.followup({
+          content: [{ type: 'text', text: prompt }],
+          source: { kind: 'handoff' },
+        })
+        await appendLog({
+          type: 'library-command-followup',
+          at: new Date().toISOString(),
+          sessionId: agent?.id ?? null,
+          target: entry.sourceFile,
+          rawInput: extra,
+          sessionTitle: sessionTitleOf(activeContext, agent),
+        })
+        return {
+          kind: 'success',
+          text: `已把《${entry.name}》的更新任务排入当前对话。是否成功以插件实际记录的 revision 为准。`,
+        }
+      }
+
+      // No real library configured: keep the isolated demonstration path.
+      const extra = raw || '这是 /handoff 的演示：请根据读到的全文和本轮补充更新演示交接单。'
+      const prompt = [
+        '【交接单插件 · 早期预览演示】',
+        '这是一次隔离演示。只操作演示条目 probe-0001，不要碰真实交接单，也不要调用 handoff_read / handoff_save 之外的任何工具。',
+        '步骤：',
+        '1. 调用 handoff_read，id="probe-0001"，读取完整 title、summary、body、revision。',
+        '2. 根据读到的完整内容加上“用户补充”，更新完整正文；保留原有重要信息，并根据更新后的全文重写 title 和 summary。',
+        '3. 调用 handoff_save，id="probe-0001"，expectedRevision 用第 1 步读到的 revision，提交 title、summary、body。',
+        '4. 不再调用其它工具。最终只汇报 handoff_save 返回的实际 revision、title、summary。',
+        '用户补充：' + extra,
+      ].join('\n')
       await agent.followup({
         content: [{ type: 'text', text: prompt }],
         source: { kind: 'handoff-demo' },
@@ -788,19 +938,23 @@ const commandDefinition = {
       }
     } catch (error) {
       await appendLog({
-        type: 'demo-command-error',
+        type: 'handoff-command-error',
         at: new Date().toISOString(),
         sessionId: agent?.id ?? null,
+        rawInput: raw,
         error: errorInfo(error),
       })
-      return { kind: 'error', text: '无法启动演示：' + String(error?.message ?? error) }
+      return { kind: 'error', text: '无法启动交接单更新：' + String(error?.message ?? error) }
     }
   },
 }
 
 export function apply(ctx) {
+  activeContext = ctx
   ctx.effect(() => ctx.tools.register(readTool))
   ctx.effect(() => ctx.tools.register(saveTool))
+  ctx.effect(() => ctx.tools.register(libraryReadTool))
+  ctx.effect(() => ctx.tools.register(librarySaveTool))
   ctx.effect(() => ctx.commands.register(commandDefinition))
   const webServer = ctx.get('webServer')
   if (webServer) {

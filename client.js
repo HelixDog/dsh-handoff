@@ -110,7 +110,15 @@ window.__ModuleLoader__.load({
         fontVariantNumeric: 'tabular-nums',
       },
       itemTitle: { fontSize: 17, lineHeight: '26px', fontWeight: 600, margin: 0 },
-      summary: { margin: '8px 0 14px', fontSize: 14, lineHeight: '22px' },
+      summary: {
+        margin: '8px 0 14px',
+        fontSize: 14,
+        lineHeight: '22px',
+        display: '-webkit-box',
+        WebkitBoxOrient: 'vertical',
+        WebkitLineClamp: 3,
+        overflow: 'hidden',
+      },
       meta: {
         display: 'grid',
         gridTemplateColumns: 'max-content 1fr',
@@ -129,7 +137,7 @@ window.__ModuleLoader__.load({
     }
 
     function HandoffPanel() {
-      const [state, setState] = useState({ status: 'loading', items: [], error: null })
+      const [state, setState] = useState({ status: 'loading', items: [], mode: 'demo', library: null, error: null })
       const [refreshing, setRefreshing] = useState(false)
 
       const load = useCallback(async () => {
@@ -143,7 +151,13 @@ window.__ModuleLoader__.load({
           if (!response.ok || payload?.ok !== true) {
             throw new Error(payload?.error?.message ?? payload?.error ?? `HTTP ${response.status}`)
           }
-          setState({ status: 'ready', items: Array.isArray(payload.items) ? payload.items : [], error: null })
+          setState({
+            status: 'ready',
+            items: Array.isArray(payload.items) ? payload.items : [],
+            mode: payload.mode === 'library' ? 'library' : 'demo',
+            library: payload.library ?? null,
+            error: null,
+          })
         } catch (error) {
           setState((current) => ({
             ...current,
@@ -165,6 +179,14 @@ window.__ModuleLoader__.load({
         setRefreshing(false)
       }
 
+      const isLibrary = state.mode === 'library'
+      const leadText = isLibrary
+        ? '本机交接单库的只读预览：显示序号、名称、内容简述、最后更新时间和最后更新来源。编辑、备份恢复、归档还没有接入这个预览页。'
+        : '这是交接单插件的早期预览：左侧入口和 /handoff 演示流程已经接通。真实交接单、编辑、备份、归档还没有接入；本页只显示隔离的演示条目，不会读取或改动真实交接单。'
+      const noticeText = isLibrary
+        ? '数据来自本机已配置的交接单目录，本页只读，不会改动真实文件、_index.md 或 AGENTS.md。/handoff 目前仍只更新隔离演示数据，尚未接真实交接单。'
+        : '已验证：左侧入口能打开本页，页面能读取演示条目。真实交接单列表、编辑、备份、归档、搜索还没有迁入，请不要把它当作正式的交接单面板。'
+
       return h(
         'div',
         { style: styles.page, 'data-handoff-panel': true },
@@ -175,22 +197,22 @@ window.__ModuleLoader__.load({
             'div',
             { style: styles.headerRow },
             h('h1', { style: styles.title }, '交接单'),
-            h('span', { style: styles.badge }, '早期预览'),
+            h('span', { style: styles.badge }, isLibrary ? '真实交接单 · 只读' : '早期预览'),
           ),
           h(
             'p',
             { style: styles.lead },
-            '这是交接单插件的早期预览：左侧入口和 /handoff 演示流程已经接通。真实交接单、编辑、备份、归档还没有接入；本页只显示隔离的演示条目，不会读取或改动真实交接单。',
+            leadText,
           ),
           h(
             'div',
             { style: styles.notice },
-            '已验证：左侧入口能打开本页，页面能读取演示条目。真实交接单列表、编辑、备份、归档、搜索还没有迁入，请不要把它当作正式的交接单面板。',
+            noticeText,
           ),
           h(
             'div',
             { style: styles.sectionHead },
-            h('h2', { style: styles.sectionTitle }, '隔离测试条目'),
+            h('h2', { style: styles.sectionTitle }, isLibrary ? '本机交接单（只读）' : '隔离测试条目'),
             h(
               'button',
               {
@@ -209,7 +231,11 @@ window.__ModuleLoader__.load({
             ? h('div', { style: styles.error, role: 'alert' }, '读取失败：' + (state.error ?? '未知错误'))
             : null,
           state.status === 'ready' && state.items.length === 0
-            ? h('div', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 13 } }, '测试库为空。')
+            ? h(
+                'div',
+                { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 13 } },
+                isLibrary ? '索引里还没有活跃交接单。' : '测试库为空。',
+              )
             : null,
           state.status === 'ready'
             ? state.items.map((item) =>
@@ -220,23 +246,57 @@ window.__ModuleLoader__.load({
                     'div',
                     { style: styles.row },
                     h('span', { style: styles.index }, `#${item.seq}`),
-                    h('h3', { style: styles.itemTitle }, item.title || '（未命名）'),
+                    h(
+                      'h3',
+                      { style: styles.itemTitle, title: item.title || item.name || '' },
+                      item.name || item.title || '（未命名）',
+                    ),
                   ),
-                  h('p', { style: styles.summary }, item.summary || '（无简述）'),
+                  h('p', { style: styles.summary, title: item.summary || '' }, item.summary || '（无简述）'),
+                  isLibrary && Array.isArray(item.keywords) && item.keywords.length > 0
+                    ? h(
+                        'div',
+                        {
+                          style: {
+                            color: 'var(--dsw-alias-label-secondary)',
+                            fontSize: 12,
+                            lineHeight: '18px',
+                            margin: '-6px 0 12px',
+                          },
+                        },
+                        '关键词：' + item.keywords.join('、'),
+                      )
+                    : null,
                   h(
                     'div',
                     { style: styles.meta },
                     h('span', { style: styles.metaLabel }, '最后更新时间'),
                     h('span', null, formatTime(item.updatedAt)),
                     h('span', { style: styles.metaLabel }, '最后更新对话'),
-                    h('span', null, updateSourceLabel(item.updatedVia)),
-                    h('span', { style: styles.metaLabel }, '修订号'),
-                    h('span', null, String(item.revision ?? 0)),
+                    h(
+                      'span',
+                      null,
+                      isLibrary
+                        ? item.lastSessionTitle || '未记录（旧数据）'
+                        : updateSourceLabel(item.updatedVia),
+                    ),
+                    ...(item.revision != null
+                      ? [
+                          h('span', { key: 'rev-label', style: styles.metaLabel }, '修订号'),
+                          h('span', { key: 'rev-value' }, String(item.revision)),
+                        ]
+                      : []),
                   ),
                 ),
               )
             : null,
-          h('div', { style: styles.footer }, '演示数据目录：~/.dsh/handoff/test-store（可用 DSH_HANDOFF_DATA_DIR 覆盖）。真实交接单尚未接入。'),
+          h(
+            'div',
+            { style: styles.footer },
+            isLibrary
+              ? '数据目录：' + (state.library?.directory || '未配置') + '（本页只读；编辑与备份尚未接入这个预览页）'
+              : '演示数据目录：~/.dsh/handoff/test-store（可用 DSH_HANDOFF_DATA_DIR 覆盖）。真实交接单尚未接入。',
+          ),
         ),
       )
     }

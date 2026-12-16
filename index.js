@@ -22,6 +22,8 @@ const TEST_ITEM_DIR = path.join(TEST_DIR, 'items')
 const TEST_BACKUP_DIR = path.join(TEST_DIR, 'backups')
 const TEST_ITEM_ID = 'probe-0001'
 const TEST_ITEM_FILE = path.join(TEST_ITEM_DIR, TEST_ITEM_ID + '.json')
+const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json')
+const DEFAULT_LIBRARY_DIR = path.join(DATA_DIR, 'library')
 
 export const inject = ['tools', 'commands']
 
@@ -132,6 +134,138 @@ async function saveItem(args, exec) {
   return result
 }
 
+async function getLibraryDir() {
+  const fromEnvironment = process.env.DSH_HANDOFF_LIBRARY
+  if (typeof fromEnvironment === 'string' && fromEnvironment.trim()) {
+    return path.resolve(fromEnvironment.trim())
+  }
+  try {
+    const settings = JSON.parse(await fs.readFile(SETTINGS_FILE, 'utf8'))
+    if (typeof settings?.libraryDir === 'string' && settings.libraryDir.trim()) {
+      const raw = settings.libraryDir.trim()
+      return path.isAbsolute(raw) ? raw : path.resolve(DATA_DIR, raw)
+    }
+  } catch (error) {
+    if (error?.code !== 'ENOENT') {
+      await appendLog({
+        type: 'library-settings-read-error',
+        at: new Date().toISOString(),
+        error: errorInfo(error),
+      })
+    }
+  }
+  return DEFAULT_LIBRARY_DIR
+}
+
+function legacyTimestampToIso(value) {
+  const match = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{2}))?$/.exec(String(value ?? '').trim())
+  if (!match) return null
+  const date = new Date(
+    Number(match[1]),
+    Number(match[2]) - 1,
+    Number(match[3]),
+    Number(match[4] ?? 0),
+    Number(match[5] ?? 0),
+  )
+  return Number.isNaN(date.getTime()) ? null : date.toISOString()
+}
+
+function cleanLegacyText(value) {
+  return String(value ?? '')
+    .replace(/\*\*(.*?)\*\*/g, '$1')
+    .replace(/`([^`]*)`/g, '$1')
+    .trim()
+}
+
+function readLegacyIndexRow(line) {
+  const rowMatch = /^- `([^`]+)`\s*\|\s*(.*)$/.exec(line.trim())
+  if (!rowMatch) return null
+  const sourceFile = rowMatch[1]
+  const rest = rowMatch[2]
+  const parts = rest.split(' | ')
+  const timestamp = /^\d{4}-\d{1,2}-\d{1,2}(?:[ T]\d{1,2}:\d{2})?$/.test(parts[parts.length - 1] ?? '')
+    ? parts[parts.length - 1].trim()
+    : null
+  let keywords = []
+  let summary = ''
+  let todo = ''
+  for (const part of parts) {
+    if (part.startsWith('关键词：')) {
+      keywords = part.slice('关键词：'.length).split(/[、,，]/).map((value) => value.trim()).filter(Boolean)
+    } else if (part.startsWith('现状：')) {
+      summary = part.slice('现状：'.length).trim()
+    } else if (part.startsWith('待办：')) {
+      todo = part.slice('待办：'.length).trim()
+    }
+  }
+  return {
+    sourceFile,
+    name: sourceFile.replace(/\.md$/i, ''),
+    keywords,
+    summary,
+    todo,
+    timestamp,
+  }
+}
+
+async function readLibraryItems(libraryDir) {
+  const indexFile = path.join(libraryDir, '_index.md')
+  let indexText
+  try {
+    indexText = await fs.readFile(indexFile, 'utf8')
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null
+    throw error
+  }
+
+  const items = []
+  let inTopics = false
+  for (const line of indexText.split(/\r?\n/)) {
+    if (/^##\s+/.test(line)) {
+      inTopics = line.includes('话题清单')
+      continue
+    }
+    if (!inTopics) continue
+    const row = readLegacyIndexRow(line)
+    if (!row) continue
+    const topicFile = path.join(libraryDir, row.sourceFile)
+    let fileBody = null
+    let missing = false
+    try {
+      fileBody = await fs.readFile(topicFile, 'utf8')
+    } catch (error) {
+      if (error?.code === 'ENOENT') {
+        missing = true
+      } else {
+        throw error
+      }
+    }
+    const heading = fileBody === null ? null : /^#\s+(.+)$/m.exec(fileBody)?.[1] ?? null
+    items.push({
+      id: row.sourceFile,
+      seq: items.length + 1,
+      name: row.name,
+      title: cleanLegacyText(heading) || row.name,
+      summary: cleanLegacyText(row.summary) || '（索引里没有现状说明）',
+      keywords: row.keywords,
+      todo: cleanLegacyText(row.todo),
+      updatedAt: legacyTimestampToIso(row.timestamp),
+      updatedVia: 'legacy-index',
+      lastSessionTitle: null,
+      revision: null,
+      status: 'active',
+      sourceFile: row.sourceFile,
+      missing,
+    })
+  }
+  return {
+    directory: libraryDir,
+    indexFile,
+    items,
+    missingFiles: items.filter((item) => item.missing).map((item) => item.sourceFile),
+  }
+}
+
 function sendJson(res, status, payload) {
   if (res.writableEnded) return
   res.statusCode = status
@@ -158,15 +292,36 @@ async function handleHandoffApi(req, res) {
   const pathname = new URL(req.url ?? '/', 'http://dsh.internal').pathname.replace(/\/+$/, '')
   if (req.method === 'GET' && pathname === '/handoff/api/overview') {
     try {
+      const libraryDir = await getLibraryDir()
+      const library = await readLibraryItems(libraryDir)
+      if (library) {
+        sendJson(res, 200, {
+          ok: true,
+          preview: true,
+          mode: 'library',
+          readOnly: true,
+          library: {
+            directory: library.directory,
+            indexFile: library.indexFile,
+            itemCount: library.items.length,
+            missingFiles: library.missingFiles,
+            readOnly: true,
+          },
+          items: library.items,
+        })
+        return
+      }
       const doc = await readItem(TEST_ITEM_ID)
       sendJson(res, 200, {
         ok: true,
         preview: true,
+        mode: 'demo',
         source: 'isolated demo store',
         items: [
           {
             id: doc.id,
             seq: doc.seq,
+            name: doc.title,
             title: doc.title,
             summary: doc.summary,
             updatedAt: doc.updatedAt,

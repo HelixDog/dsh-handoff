@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Handoff",
-    "description": "Early preview: adds a Handoff panel to the left navigation and a standalone /handoff demo loop that does not depend on AGENTS.md. It currently operates only on isolated demo data and does not touch real handoff files.",
+    "description": "Early preview: adds a Handoff panel to the left navigation, a read-only view of a real handoff directory, and a standalone /handoff demo loop that does not depend on AGENTS.md. Editing real handoff files is not implemented yet.",
     "detail": "docs/DETAIL.md"
   }
 }

@@ -2,12 +2,13 @@
 
 This is the public roadmap for `dsh-handoff`. It describes direction, not a delivery promise.
 
-## Current preview (`0.1.0-alpha.1`)
+## Current preview (`0.1.0-alpha.2`)
 
 Working and verified on Windows with DSH `0.3.0-rc.2`:
 
 - Native left-navigation entry “交接单” and a main panel.
 - A single isolated demo item shown in the panel.
+- Read-only display of a configured real handoff directory: `_index.md` rows + each Markdown H1 (seq, name, summary, keywords, updated time). The real directory is not written.
 - `/handoff` command → current agent reads the demo item → rewrites title, summary and body → calls `handoff_save`.
 - Revision check and one backup of the previous demo version per save.
 - Runtime data stored under the user's `~/.dsh/handoff` (override: `DSH_HANDOFF_DATA_DIR`).
@@ -15,7 +16,7 @@ Working and verified on Windows with DSH `0.3.0-rc.2`:
 
 ## Next: make it useful for real handoffs
 
-1. **Real data adapter** — read existing handoff Markdown files without changing them first; define stable IDs, front matter or sidecar metadata and a rollback path.
+1. **Real data write path** — the real library is read-only today; add selected-item full view, save through the Host, stable IDs/metadata, index maintenance, and a verified rollback path.
 2. **Editor** — edit content/title/summary from the panel; save through the Host; record actual revision and update source.
 3. **Backups** — keep at most three per item, view them, preview a diff, restore with a pre-restore backup, and undo the last action.
 4. **Index** — generate/sync `_index.md` from active items; archived items are excluded.

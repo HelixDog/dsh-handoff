@@ -1,0 +1,21 @@
+# Dependencies and generated files
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Local runtime data, logs, backups and screenshots
+logs/
+test-store/
+*.log
+*.bak
+*.bak-*
+
+# Secrets and personal configuration
+.env
+.env.*
+.credentials*
+AGENTS.md
+
+# OS files
+.DS_Store
+Thumbs.db

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "交接单",
+    "description": "早期预览：在左侧导航增加“交接单”面板，并提供不依赖 AGENTS.md 的 /handoff 演示流程。当前只操作隔离演示数据，尚未读取或修改真实交接单。",
+    "detail": "docs/DETAIL.md"
+  }
+}

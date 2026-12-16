@@ -1,0 +1,264 @@
+window.__ModuleLoader__.load({
+  id: 'dsh-handoff',
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+    const { useCallback, useEffect, useState } = React
+
+    function HandoffIcon(props) {
+      const size = typeof props?.size === 'number' ? props.size : 16
+      return h(
+        'svg',
+        {
+          viewBox: '0 0 24 24',
+          width: size,
+          height: size,
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: 1.8,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          'aria-hidden': true,
+          style: { display: 'block' },
+        },
+        h('rect', { x: 5, y: 3, width: 10, height: 15, rx: 1.5 }),
+        h('path', { d: 'M8 7h4M8 10h3M13 16h7m0 0-2.5-2.5M20 16l-2.5 2.5' }),
+        h('rect', { x: 11, y: 15, width: 10, height: 6, rx: 1.5, fill: 'var(--dsw-alias-bg-base)' }),
+        h('path', { d: 'M13 18h5m0 0-1.5-1.5M18 18l-1.5 1.5' }),
+      )
+    }
+
+    function formatTime(value) {
+      if (!value) return '未知'
+      const date = new Date(value)
+      if (Number.isNaN(date.getTime())) return String(value)
+      return date.toLocaleString('zh-CN', { hour12: false })
+    }
+
+    function updateSourceLabel(via) {
+      if (via === 'handoff') return '通过 /handoff 的对话更新'
+      if (via === 'seed') return '示例数据（无对话）'
+      return '面板编辑（无对话）'
+    }
+
+    const styles = {
+      page: {
+        boxSizing: 'border-box',
+        height: '100%',
+        overflow: 'auto',
+        padding: '28px 32px 48px',
+        color: 'var(--dsw-alias-label-primary)',
+        fontFamily: 'inherit',
+      },
+      inner: { maxWidth: 880, margin: '0 auto' },
+      headerRow: { display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' },
+      title: { margin: 0, fontSize: 24, lineHeight: '32px', fontWeight: 650 },
+      badge: {
+        border: '1px solid var(--dsw-alias-border-l2)',
+        borderRadius: 999,
+        padding: '2px 9px',
+        fontSize: 12,
+        lineHeight: '18px',
+        color: 'var(--dsw-alias-label-secondary)',
+      },
+      lead: {
+        margin: '10px 0 20px',
+        color: 'var(--dsw-alias-label-secondary)',
+        fontSize: 14,
+        lineHeight: '22px',
+        maxWidth: 760,
+      },
+      notice: {
+        border: '1px solid var(--dsw-alias-border-l1)',
+        background: 'var(--dsw-alias-bg-layer-1)',
+        borderRadius: 12,
+        padding: '12px 16px',
+        color: 'var(--dsw-alias-label-secondary)',
+        fontSize: 13,
+        lineHeight: '21px',
+        marginBottom: 18,
+      },
+      sectionHead: {
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 12,
+        margin: '0 0 10px',
+      },
+      sectionTitle: { margin: 0, fontSize: 15, lineHeight: '24px', fontWeight: 600 },
+      button: {
+        appearance: 'none',
+        border: '1px solid var(--dsw-alias-border-l2)',
+        background: 'var(--dsw-alias-bg-layer-1)',
+        color: 'var(--dsw-alias-label-primary)',
+        borderRadius: 8,
+        padding: '5px 12px',
+        font: 'inherit',
+        fontSize: 13,
+        cursor: 'pointer',
+      },
+      card: {
+        border: '1px solid var(--dsw-alias-border-l1)',
+        background: 'var(--dsw-alias-bg-layer-1)',
+        borderRadius: 12,
+        padding: '16px 18px',
+      },
+      row: { display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' },
+      index: {
+        color: 'var(--dsw-alias-label-secondary)',
+        fontSize: 12,
+        fontVariantNumeric: 'tabular-nums',
+      },
+      itemTitle: { fontSize: 17, lineHeight: '26px', fontWeight: 600, margin: 0 },
+      summary: { margin: '8px 0 14px', fontSize: 14, lineHeight: '22px' },
+      meta: {
+        display: 'grid',
+        gridTemplateColumns: 'max-content 1fr',
+        gap: '6px 14px',
+        fontSize: 13,
+        lineHeight: '20px',
+      },
+      metaLabel: { color: 'var(--dsw-alias-label-secondary)' },
+      error: { color: 'var(--dsw-alias-state-error-primary)', fontSize: 13, lineHeight: '20px' },
+      footer: {
+        marginTop: 22,
+        color: 'var(--dsw-alias-label-secondary)',
+        fontSize: 12,
+        lineHeight: '20px',
+      },
+    }
+
+    function HandoffPanel() {
+      const [state, setState] = useState({ status: 'loading', items: [], error: null })
+      const [refreshing, setRefreshing] = useState(false)
+
+      const load = useCallback(async () => {
+        try {
+          const response = await fetch('/handoff/api/overview', {
+            method: 'GET',
+            credentials: 'same-origin',
+            headers: { accept: 'application/json' },
+          })
+          const payload = await response.json().catch(() => null)
+          if (!response.ok || payload?.ok !== true) {
+            throw new Error(payload?.error?.message ?? payload?.error ?? `HTTP ${response.status}`)
+          }
+          setState({ status: 'ready', items: Array.isArray(payload.items) ? payload.items : [], error: null })
+        } catch (error) {
+          setState((current) => ({
+            ...current,
+            status: 'error',
+            error: String(error?.message ?? error),
+          }))
+        }
+      }, [])
+
+      useEffect(() => {
+        void load()
+        const timer = setInterval(() => void load(), 10000)
+        return () => clearInterval(timer)
+      }, [load])
+
+      const onRefresh = async () => {
+        setRefreshing(true)
+        await load()
+        setRefreshing(false)
+      }
+
+      return h(
+        'div',
+        { style: styles.page, 'data-handoff-panel': true },
+        h(
+          'div',
+          { style: styles.inner },
+          h(
+            'div',
+            { style: styles.headerRow },
+            h('h1', { style: styles.title }, '交接单'),
+            h('span', { style: styles.badge }, '早期预览'),
+          ),
+          h(
+            'p',
+            { style: styles.lead },
+            '这是交接单插件的早期预览：左侧入口和 /handoff 演示流程已经接通。真实交接单、编辑、备份、归档还没有接入；本页只显示隔离的演示条目，不会读取或改动真实交接单。',
+          ),
+          h(
+            'div',
+            { style: styles.notice },
+            '已验证：左侧入口能打开本页，页面能读取演示条目。真实交接单列表、编辑、备份、归档、搜索还没有迁入，请不要把它当作正式的交接单面板。',
+          ),
+          h(
+            'div',
+            { style: styles.sectionHead },
+            h('h2', { style: styles.sectionTitle }, '隔离测试条目'),
+            h(
+              'button',
+              {
+                type: 'button',
+                style: styles.button,
+                disabled: refreshing,
+                onClick: () => void onRefresh(),
+              },
+              refreshing ? '刷新中…' : '刷新',
+            ),
+          ),
+          state.status === 'loading'
+            ? h('div', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 13 } }, '正在读取…')
+            : null,
+          state.status === 'error'
+            ? h('div', { style: styles.error, role: 'alert' }, '读取失败：' + (state.error ?? '未知错误'))
+            : null,
+          state.status === 'ready' && state.items.length === 0
+            ? h('div', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 13 } }, '测试库为空。')
+            : null,
+          state.status === 'ready'
+            ? state.items.map((item) =>
+                h(
+                  'article',
+                  { key: item.id, style: styles.card },
+                  h(
+                    'div',
+                    { style: styles.row },
+                    h('span', { style: styles.index }, `#${item.seq}`),
+                    h('h3', { style: styles.itemTitle }, item.title || '（未命名）'),
+                  ),
+                  h('p', { style: styles.summary }, item.summary || '（无简述）'),
+                  h(
+                    'div',
+                    { style: styles.meta },
+                    h('span', { style: styles.metaLabel }, '最后更新时间'),
+                    h('span', null, formatTime(item.updatedAt)),
+                    h('span', { style: styles.metaLabel }, '最后更新对话'),
+                    h('span', null, updateSourceLabel(item.updatedVia)),
+                    h('span', { style: styles.metaLabel }, '修订号'),
+                    h('span', null, String(item.revision ?? 0)),
+                  ),
+                ),
+              )
+            : null,
+          h('div', { style: styles.footer }, '演示数据目录：~/.dsh/handoff/test-store（可用 DSH_HANDOFF_DATA_DIR 覆盖）。真实交接单尚未接入。'),
+        ),
+      )
+    }
+
+    return {
+      inject: ['slots'],
+      apply(ctx) {
+        ctx.slots.inject('main', () =>
+          ctx.slots.register({ name: 'main', key: 'handoff' }, HandoffPanel),
+        )
+        ctx.slots.inject('sidebar.panellist', () =>
+          ctx.slots.register(
+            {
+              name: 'sidebar.panellist',
+              id: 'handoff',
+              order: 30,
+              label: '交接单',
+            },
+            HandoffIcon,
+          ),
+        )
+      },
+    }
+  },
+})

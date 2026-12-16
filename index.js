@@ -343,6 +343,77 @@ async function createLibraryBackup(itemId, snapshot) {
   return { name, pruned }
 }
 
+async function listLibraryBackupSummaries(itemId) {
+  const names = await listLibraryBackups(itemId)
+  const rows = []
+  for (const name of [...names].reverse()) {
+    const file = path.join(libraryBackupDirectory(itemId), name)
+    try {
+      const stat = await fs.stat(file)
+      const snapshot = JSON.parse((await fs.readFile(file, 'utf8')).replace(/^\uFEFF/, ''))
+      rows.push({
+        name,
+        capturedAt: snapshot.capturedAt ?? null,
+        reason: snapshot.reason ?? null,
+        title: snapshot.title ?? null,
+        summary: cleanLegacyText(snapshot.summaryRaw ?? ''),
+        timestamp: snapshot.timestamp ?? null,
+        size: stat.size,
+      })
+    } catch (error) {
+      rows.push({ name, error: errorInfo(error) })
+    }
+  }
+  return rows
+}
+
+async function readLibraryBackupSnapshot(itemId, name) {
+  const safeName = String(name ?? '')
+  if (!safeName || path.basename(safeName) !== safeName || !safeName.endsWith('.json')) {
+    throw Object.assign(new Error('备份文件名不合法'), { statusCode: 400 })
+  }
+  const snapshot = JSON.parse(
+    (await fs.readFile(path.join(libraryBackupDirectory(itemId), safeName), 'utf8')).replace(/^\uFEFF/, ''),
+  )
+  if (!snapshot || typeof snapshot.body !== 'string') {
+    throw Object.assign(new Error('备份内容不完整'), { statusCode: 400 })
+  }
+  return snapshot
+}
+
+async function restoreLibraryBackup(libraryDir, args) {
+  const id = String(args?.id ?? '').trim()
+  const backupName = String(args?.backup ?? '').trim()
+  const expectedRevision = String(args?.expectedRevision ?? '')
+  if (!id) throw Object.assign(new Error('缺少交接单 id'), { statusCode: 400 })
+  if (!backupName) throw Object.assign(new Error('缺少要恢复的备份'), { statusCode: 400 })
+  const current = await readLibraryItem(libraryDir, id)
+  if (!expectedRevision || expectedRevision !== current.revision) {
+    throw Object.assign(new Error('REVISION_MISMATCH: 交接单已被修改，请刷新备份列表后重试'), {
+      statusCode: 409,
+    })
+  }
+  const snapshot = await readLibraryBackupSnapshot(current.sourceFile, backupName)
+  const parts = splitTitleFromBody(snapshot.body)
+  const title = cleanLegacyText(parts.title) || cleanLegacyText(snapshot.title) || current.name
+  const summary = cleanLegacyText(snapshot.summaryRaw ?? snapshot.summary ?? '')
+  if (!summary) {
+    throw Object.assign(new Error('该备份没有可恢复的内容简述'), { statusCode: 400 })
+  }
+  const result = await saveLibraryItem(
+    libraryDir,
+    {
+      id: current.sourceFile,
+      title,
+      summary,
+      content: parts.content,
+      expectedRevision: current.revision,
+    },
+    { via: 'restore', reason: 'before-restore', lastSessionTitle: null, lastSessionId: null },
+  )
+  return { ...result, restoredFrom: backupName }
+}
+
 function libraryMetaForItem(state, row) {
   const meta = state.items?.[row.sourceFile]
   if (meta && meta.stamp === row.timestamp) {
@@ -767,6 +838,50 @@ async function handleHandoffApi(req, res) {
         lastSessionTitle: null,
         lastSessionId: null,
       })
+      sendJson(res, 200, result)
+    } catch (error) {
+      sendJson(res, Number(error?.statusCode) || 500, { ok: false, error: errorInfo(error) })
+    }
+    return
+  }
+  if (req.method === 'GET' && pathname === '/handoff/api/backups') {
+    try {
+      const id = requestUrl.searchParams.get('id')
+      if (!id) throw Object.assign(new Error('缺少 id 参数'), { statusCode: 400 })
+      const libraryDir = await getLibraryDir()
+      const item = await readLibraryItem(libraryDir, id)
+      const backups = await listLibraryBackupSummaries(item.sourceFile)
+      sendJson(res, 200, {
+        ok: true,
+        id: item.sourceFile,
+        name: item.name,
+        revision: item.revision,
+        backups,
+      })
+    } catch (error) {
+      sendJson(res, Number(error?.statusCode) || 500, { ok: false, error: errorInfo(error) })
+    }
+    return
+  }
+  if (req.method === 'GET' && pathname === '/handoff/api/backup') {
+    try {
+      const id = requestUrl.searchParams.get('id')
+      const name = requestUrl.searchParams.get('name')
+      if (!id || !name) throw Object.assign(new Error('缺少 id 或 name 参数'), { statusCode: 400 })
+      const libraryDir = await getLibraryDir()
+      const item = await readLibraryItem(libraryDir, id)
+      const backup = await readLibraryBackupSnapshot(item.sourceFile, name)
+      sendJson(res, 200, { ok: true, id: item.sourceFile, name, backup })
+    } catch (error) {
+      sendJson(res, Number(error?.statusCode) || 500, { ok: false, error: errorInfo(error) })
+    }
+    return
+  }
+  if (req.method === 'POST' && pathname === '/handoff/api/restore') {
+    try {
+      const payload = await readJsonRequest(req)
+      const libraryDir = await getLibraryDir()
+      const result = await restoreLibraryBackup(libraryDir, payload)
       sendJson(res, 200, result)
     } catch (error) {
       sendJson(res, Number(error?.statusCode) || 500, { ok: false, error: errorInfo(error) })

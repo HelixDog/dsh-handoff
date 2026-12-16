@@ -45,6 +45,7 @@ window.__ModuleLoader__.load({
       if (item.lastSessionTitle) return item.lastSessionTitle
       if (item.updatedVia === 'legacy-index') return '未记录（旧数据）'
       if (item.updatedVia === 'handoff') return '通过 /handoff 的对话更新'
+      if (item.updatedVia === 'restore') return '从备份恢复（无对话）'
       if (item.updatedVia === 'panel') return '面板编辑（无对话）'
       return item.lastSessionTitle || '未记录（旧数据）'
     }
@@ -189,6 +190,8 @@ window.__ModuleLoader__.load({
       const [state, setState] = useState({ status: 'loading', items: [], mode: 'demo', library: null, error: null })
       const [refreshing, setRefreshing] = useState(false)
       const [editor, setEditor] = useState(null)
+      const [backupView, setBackupView] = useState(null)
+      const [flash, setFlash] = useState(null)
       const pageRef = React.useRef(null)
 
       const load = useCallback(async () => {
@@ -228,6 +231,12 @@ window.__ModuleLoader__.load({
         if (editor && pageRef.current) pageRef.current.scrollTo({ top: 0, behavior: 'smooth' })
       }, [editor?.id])
 
+      useEffect(() => {
+        if (!flash) return undefined
+        const timer = setTimeout(() => setFlash(null), 8000)
+        return () => clearTimeout(timer)
+      }, [flash])
+
       const onRefresh = async () => {
         setRefreshing(true)
         await load()
@@ -235,6 +244,8 @@ window.__ModuleLoader__.load({
       }
 
       const openEditor = async (item) => {
+        setBackupView(null)
+        setFlash(null)
         setEditor({ status: 'loading', id: item.id, name: item.name || item.title, error: null })
         try {
           const response = await fetch('/handoff/api/item?id=' + encodeURIComponent(item.id), {
@@ -289,6 +300,7 @@ window.__ModuleLoader__.load({
           if (!response.ok || payload?.ok !== true) {
             throw new Error(payload?.error?.message ?? payload?.error ?? `HTTP ${response.status}`)
           }
+          setFlash('已保存《' + (editor.name || editor.title) + '》。')
           await load()
           setEditor(null)
         } catch (error) {
@@ -296,13 +308,110 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const openBackups = async (item) => {
+        setEditor(null)
+        setFlash(null)
+        setBackupView({
+          status: 'loading',
+          id: item.id,
+          name: item.name || item.title,
+          revision: null,
+          list: [],
+          preview: null,
+          restoring: null,
+          error: null,
+        })
+        try {
+          const response = await fetch('/handoff/api/backups?id=' + encodeURIComponent(item.id), {
+            method: 'GET',
+            credentials: 'same-origin',
+            headers: { accept: 'application/json' },
+          })
+          const payload = await response.json().catch(() => null)
+          if (!response.ok || payload?.ok !== true) {
+            throw new Error(payload?.error?.message ?? payload?.error ?? `HTTP ${response.status}`)
+          }
+          setBackupView({
+            status: 'ready',
+            id: payload.id,
+            name: payload.name,
+            revision: payload.revision,
+            list: Array.isArray(payload.backups) ? payload.backups : [],
+            preview: null,
+            restoring: null,
+            error: null,
+          })
+        } catch (error) {
+          setBackupView({
+            status: 'error',
+            id: item.id,
+            name: item.name || item.title,
+            revision: null,
+            list: [],
+            preview: null,
+            restoring: null,
+            error: String(error?.message ?? error),
+          })
+        }
+      }
+
+      const closeBackups = () => setBackupView(null)
+
+      const viewBackup = async (name) => {
+        if (!backupView) return
+        try {
+          const response = await fetch(
+            '/handoff/api/backup?id=' + encodeURIComponent(backupView.id) + '&name=' + encodeURIComponent(name),
+            { method: 'GET', credentials: 'same-origin', headers: { accept: 'application/json' } },
+          )
+          const payload = await response.json().catch(() => null)
+          if (!response.ok || payload?.ok !== true) {
+            throw new Error(payload?.error?.message ?? payload?.error ?? `HTTP ${response.status}`)
+          }
+          setBackupView((current) => (current ? { ...current, preview: payload.backup, error: null } : current))
+        } catch (error) {
+          setBackupView((current) => (current ? { ...current, error: String(error?.message ?? error) } : current))
+        }
+      }
+
+      const restoreBackup = async (name) => {
+        if (!backupView || backupView.restoring) return
+        if (!window.confirm('用这份备份覆盖当前交接单吗？当前版本会先自动备份，之后仍可恢复。')) return
+        const targetId = backupView.id
+        const targetName = backupView.name
+        setBackupView((current) => (current ? { ...current, restoring: name, error: null } : current))
+        try {
+          const response = await fetch('/handoff/api/restore', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json', accept: 'application/json' },
+            body: JSON.stringify({
+              id: targetId,
+              backup: name,
+              expectedRevision: backupView.revision,
+            }),
+          })
+          const payload = await response.json().catch(() => null)
+          if (!response.ok || payload?.ok !== true) {
+            throw new Error(payload?.error?.message ?? payload?.error ?? `HTTP ${response.status}`)
+          }
+          await load()
+          await openBackups({ id: targetId, name: targetName })
+          setFlash('已从备份恢复《' + targetName + '》，恢复前的版本也已自动备份。')
+        } catch (error) {
+          setBackupView((current) =>
+            current ? { ...current, status: 'ready', restoring: null, error: String(error?.message ?? error) } : current,
+          )
+        }
+      }
+
       const isLibrary = state.mode === 'library'
       const leadText = isLibrary
-        ? '本机交接单库：显示序号、名称、内容简述、最后更新时间等。点“编辑”可以修改标题、内容简述和 Markdown 正文。'
-        : '这是交接单插件的早期预览：左侧入口和 /handoff 演示流程已经接通。真实交接单、编辑、备份、归档还没有接入；本页只显示隔离的演示条目，不会读取或改动真实交接单。'
+        ? '本机交接单库：显示序号、名称、内容简述、最后更新时间等。点“编辑”修改标题、内容简述和 Markdown 正文；点“备份”查看、恢复旧版本。'
+        : '当前没有配置真实交接单库，所以这里显示隔离的演示条目。配置 libraryDir 后，真实列表、编辑和备份恢复才会出现。'
       const noticeText = isLibrary
-        ? '保存时只改对应交接单和 _index.md，并在写入前备份当前版本（每个条目最多留 3 份）。不会改 AGENTS.md。也可以输入 /handoff 话题名 让当前模型更新；指定一次后，本对话后续可直接 /handoff。'
-        : '已验证：左侧入口能打开本页，页面能读取演示条目。真实交接单列表、编辑、备份、归档、搜索还没有迁入，请不要把它当作正式的交接单面板。'
+        ? '保存时只改对应交接单和 _index.md，并在写入前备份当前版本（每个条目最多留 3 份）。恢复旧版本前也会先备份当前版。不会改 AGENTS.md。也可以输入 /handoff 话题名 让当前模型更新；指定一次后，本对话后续可直接 /handoff。'
+        : '演示条目只用于预览；配置真实交接单目录后，真实列表、编辑和备份恢复才会出现。'
 
       const updateEditorField = (field) => (event) => {
         const value = event.target.value
@@ -423,6 +532,155 @@ window.__ModuleLoader__.load({
           )
         : null
 
+      const backupViewNode = backupView
+        ? h(
+            'div',
+            { style: { ...styles.card, marginBottom: 18 }, 'data-handoff-backups': true },
+            h(
+              'div',
+              { style: styles.sectionHead },
+              h('h2', { style: styles.sectionTitle }, '备份：' + (backupView.name || '')),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  style: styles.button,
+                  disabled: Boolean(backupView.restoring),
+                  onClick: closeBackups,
+                },
+                '返回列表',
+              ),
+            ),
+            backupView.error
+              ? h('div', { style: { ...styles.error, marginBottom: 10 }, role: 'alert' }, backupView.error)
+              : null,
+            backupView.status === 'loading'
+              ? h('div', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 13 } }, '正在读取备份列表…')
+              : null,
+            backupView.status === 'error'
+              ? h('div', { style: styles.error, role: 'alert' }, '读取备份失败：' + (backupView.error ?? '未知错误'))
+              : null,
+            backupView.status === 'ready'
+              ? h(
+                  React.Fragment,
+                  null,
+                  h(
+                    'p',
+                    { style: { ...styles.fieldHint, marginTop: 0, marginBottom: 10 } },
+                    '每份交接单最多保留 3 份备份。恢复前会先备份当前版本，所以恢复本身也能撤回。',
+                  ),
+                  backupView.list.length === 0
+                    ? h('div', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 13 } }, '还没有备份。每次保存前会自动创建一份。')
+                    : h(
+                        'div',
+                        { style: { ...styles.actions, marginBottom: 8 } },
+                        h(
+                          'button',
+                          {
+                            type: 'button',
+                            style: styles.button,
+                            disabled: Boolean(backupView.restoring),
+                            onClick: () => void restoreBackup(backupView.list[0].name),
+                          },
+                          '撤销上一步（恢复最新备份）',
+                        ),
+                      ),
+                  ...backupView.list.map((backup) =>
+                    h(
+                      'div',
+                      {
+                        key: backup.name,
+                        style: {
+                          borderTop: '1px solid var(--dsw-alias-border-l1)',
+                          padding: '12px 0',
+                        },
+                      },
+                      h(
+                        'div',
+                        { style: { ...styles.row, marginBottom: 4 } },
+                        h('strong', { style: { fontSize: 14 } }, backup.title || '（无标题）'),
+                        h('span', { style: styles.fieldHint }, formatTime(backup.capturedAt)),
+                      ),
+                      h(
+                        'div',
+                        { style: { ...styles.fieldHint, marginBottom: 8 } },
+                        (backup.reason === 'before-restore' ? '恢复前备份' : backup.reason === 'before-archive' ? '归档前备份' : '保存前备份') +
+                          ' · ' +
+                          Math.round(Number(backup.size || 0) / 1024) +
+                          ' KB',
+                      ),
+                      backup.error
+                        ? h('div', { style: styles.error }, '备份损坏：' + (backup.error.message ?? '无法读取'))
+                        : h(
+                            'div',
+                            { style: { ...styles.actions, marginTop: 0 } },
+                            h(
+                              'button',
+                              {
+                                type: 'button',
+                                style: styles.button,
+                                disabled: Boolean(backupView.restoring),
+                                onClick: () => void viewBackup(backup.name),
+                              },
+                              '查看',
+                            ),
+                            h(
+                              'button',
+                              {
+                                type: 'button',
+                                style: styles.primaryButton,
+                                disabled: Boolean(backupView.restoring),
+                                onClick: () => void restoreBackup(backup.name),
+                              },
+                              backupView.restoring === backup.name ? '恢复中…' : '用此备份恢复',
+                            ),
+                          ),
+                    ),
+                  ),
+                  backupView.preview
+                    ? h(
+                        'div',
+                        {
+                          style: {
+                            marginTop: 14,
+                            border: '1px solid var(--dsw-alias-border-l2)',
+                            borderRadius: 10,
+                            padding: '12px 14px',
+                            background: 'var(--dsw-alias-bg-base)',
+                          },
+                        },
+                        h(
+                          'div',
+                          { style: { ...styles.fieldLabel, marginBottom: 6 } },
+                          '备份内容预览：' + (backupView.preview.title || ''),
+                        ),
+                        h(
+                          'div',
+                          { style: { ...styles.fieldHint, marginBottom: 8 } },
+                          '简述：' + (backupView.preview.summaryRaw || '（无）'),
+                        ),
+                        h(
+                          'pre',
+                          {
+                            style: {
+                              margin: 0,
+                              maxHeight: 360,
+                              overflow: 'auto',
+                              whiteSpace: 'pre-wrap',
+                              fontFamily: 'inherit',
+                              fontSize: 13,
+                              lineHeight: '21px',
+                            },
+                          },
+                          backupView.preview.body || '',
+                        ),
+                      )
+                    : null,
+                )
+              : null,
+          )
+        : null
+
       return h(
         'div',
         { style: styles.page, 'data-handoff-panel': true, ref: pageRef },
@@ -445,7 +703,21 @@ window.__ModuleLoader__.load({
             { style: styles.notice },
             noticeText,
           ),
+          flash
+            ? h(
+                'div',
+                {
+                  style: {
+                    ...styles.notice,
+                    borderColor: 'var(--dsw-alias-state-success-primary)',
+                    color: 'var(--dsw-alias-state-success-primary)',
+                  },
+                },
+                flash,
+              )
+            : null,
           editorView,
+          backupViewNode,
           h(
             'div',
             { style: styles.sectionHead },
@@ -490,13 +762,26 @@ window.__ModuleLoader__.load({
                     ),
                     isLibrary
                       ? h(
-                          'button',
-                          {
-                            type: 'button',
-                            style: { ...styles.button, marginLeft: 'auto' },
-                            onClick: () => void openEditor(item),
-                          },
-                          '编辑',
+                          'div',
+                          { style: { marginLeft: 'auto', display: 'flex', gap: 8, flexWrap: 'wrap' } },
+                          h(
+                            'button',
+                            {
+                              type: 'button',
+                              style: styles.button,
+                              onClick: () => void openEditor(item),
+                            },
+                            '编辑',
+                          ),
+                          h(
+                            'button',
+                            {
+                              type: 'button',
+                              style: styles.button,
+                              onClick: () => void openBackups(item),
+                            },
+                            '备份',
+                          ),
                         )
                       : null,
                   ),

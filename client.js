@@ -272,6 +272,7 @@ window.__ModuleLoader__.load({
       const [indexView, setIndexView] = useState(null)
       const [historyView, setHistoryView] = useState(null)
       const [configView, setConfigView] = useState(null)
+      const [configEditing, setConfigEditing] = useState(false)
       const [showTokenNotice, setShowTokenNotice] = useState(() => !tokenNoticeDismissed())
       const [tokenNoticeDontShow, setTokenNoticeDontShow] = useState(false)
       const pageRef = React.useRef(null)
@@ -703,6 +704,7 @@ window.__ModuleLoader__.load({
         setIndexView(null)
         setHistoryView(null)
         setFlash(null)
+        setConfigEditing(false)
         setConfigView({ status: 'loading', openedAt: Date.now(), config: null, libraryDir: '', busy: false, error: null })
         try {
           const response = await fetch('/handoff/api/config', {
@@ -725,7 +727,9 @@ window.__ModuleLoader__.load({
             busy: false,
             error: null,
           })
+          setConfigEditing(!config?.hasIndex)
         } catch (error) {
+          setConfigEditing(false)
           setConfigView({
             status: 'error',
             openedAt: Date.now(),
@@ -737,7 +741,10 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const closeConfig = () => setConfigView(null)
+      const closeConfig = () => {
+        setConfigEditing(false)
+        setConfigView(null)
+      }
 
       const saveConfig = async () => {
         if (!configView) return
@@ -766,6 +773,21 @@ window.__ModuleLoader__.load({
             current ? { ...current, busy: false, error: String(error?.message ?? error) } : current,
           )
         }
+      }
+
+      const beginConfigEditing = async () => {
+        if (!configView || configView.config?.envOverride) return
+        const currentDir = configView.config?.hasIndex ? configView.config.libraryDir ?? '' : ''
+        setConfigView((current) => (current ? { ...current, libraryDir: currentDir, error: null } : current))
+        setConfigEditing(true)
+        if (typeof pickDirectory === 'function') await pickLibraryDirectory()
+      }
+
+      const cancelConfigEditing = () => {
+        setConfigView((current) =>
+          current ? { ...current, busy: false, error: null, libraryDir: current.config?.libraryDir ?? '' } : current,
+        )
+        setConfigEditing(false)
       }
 
       const pickLibraryDirectory = async () => {
@@ -1379,7 +1401,11 @@ window.__ModuleLoader__.load({
                         '当前设置了 DSH_HANDOFF_LIBRARY 环境变量，它会覆盖面板配置；要使用面板配置，请先移除该环境变量并重启 DSH。',
                       )
                     : null,
-                  h('label', { style: { ...styles.fieldHint, display: 'block', marginBottom: 4 } }, '交接单文件夹的完整路径'),
+                  configEditing
+                    ? h(
+                        React.Fragment,
+                        null,
+                        h('label', { style: { ...styles.fieldHint, display: 'block', marginBottom: 4 } }, '新的交接单文件夹完整路径'),
                   h(
                     'div',
                     { style: { display: 'flex', gap: 8, alignItems: 'stretch', flexWrap: 'wrap', marginBottom: 10 } },
@@ -1438,8 +1464,8 @@ window.__ModuleLoader__.load({
                     ),
                     h(
                       'button',
-                      { type: 'button', style: styles.button, disabled: configView.busy, onClick: closeConfig },
-                      '取消',
+                      { type: 'button', style: styles.button, disabled: configView.busy, onClick: cancelConfigEditing },
+                      '取消更改',
                     ),
                   ),
                   h(
@@ -1447,6 +1473,28 @@ window.__ModuleLoader__.load({
                     { style: { ...styles.fieldHint, marginTop: 8 } },
                     '保存前会验证路径存在、是文件夹、能读到 _index.md 和“话题清单”；验证不通过不会写入设置。切换前会把旧 settings.json 备份到 ~/.dsh/handoff/library-settings-backups/（最多 5 份）。',
                   ),
+                      )
+                    : h(
+                        'div',
+                        { style: { ...styles.actions, marginBottom: 8 } },
+                        h(
+                          'button',
+                          {
+                            type: 'button',
+                            style: styles.primaryButton,
+                            disabled: configView.busy || configLocked,
+                            onClick: () => void beginConfigEditing(),
+                          },
+                          '更改目录',
+                        ),
+                        h(
+                          'div',
+                          { style: { ...styles.fieldHint } },
+                          configLocked
+                            ? '当前由环境变量 DSH_HANDOFF_LIBRARY 指定，暂时不能在面板里更改。'
+                            : '选择或填写另一个交接单文件夹，验证通过后才会切换。',
+                        ),
+                      ),
                 )
               : null,
           )

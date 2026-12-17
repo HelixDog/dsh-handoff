@@ -2,7 +2,7 @@
 
 This is the public roadmap for `dsh-handoff`. It describes direction, not a delivery promise.
 
-## Current preview (`0.1.0-alpha.7`)
+## Current preview (`0.1.0-alpha.8`)
 
 Working and verified on Windows with DSH `0.3.0-rc.2`:
 

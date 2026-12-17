@@ -229,8 +229,8 @@ window.__ModuleLoader__.load({
       }, [load])
 
       useEffect(() => {
-        if (editor && pageRef.current) pageRef.current.scrollTo({ top: 0, behavior: 'smooth' })
-      }, [editor?.id])
+        if ((editor || backupView) && pageRef.current) pageRef.current.scrollTo({ top: 0, behavior: 'smooth' })
+      }, [editor?.id, backupView?.id])
 
       useEffect(() => {
         if (!flash) return undefined

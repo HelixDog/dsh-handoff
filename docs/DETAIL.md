@@ -1,6 +1,6 @@
 # 交接单（早期预览）
 
-给 DeepSeek Harness 用的交接单插件，目前是 `v0.1.0-alpha.8` 早期预览。
+给 DeepSeek Harness 用的交接单插件，目前是 `v0.1.0-alpha.9` 早期预览。
 
 ## 当前已经验证
 

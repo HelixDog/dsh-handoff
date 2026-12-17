@@ -2,7 +2,7 @@
 
 This is the public roadmap for `dsh-handoff`. It describes direction, not a delivery promise.
 
-## Current preview (`0.1.0-alpha.10`)
+## Current preview (`0.1.0-alpha.11`)
 
 Working and verified on Windows with DSH `0.3.0-rc.2`:
 
@@ -14,6 +14,7 @@ Working and verified on Windows with DSH `0.3.0-rc.2`:
 - Backup panel for real items: lists up to three pre-save snapshots, previews a snapshot's full content, restores with a pre-restore backup, and offers one-click undo by restoring the newest backup.
 - Backup diff view: compares a snapshot with the current title, summary, keywords and body lines.
 - Search and tags: full-text search (active bodies + archived metadata), keyword/tag filtering, keyword editing in the editor, and an operation-history panel.
+- Tag bars collapse to one line with expand/collapse controls (both global and per-card); initial summaries are normalized to content-area descriptions.
 - Index check/rebuild: validates `_index.md` against active files (missing rows, duplicates, archived-in-index, missing files), and rebuilds safely after backing up the old index.
 - Archive flow for real items: hourly/startup auto-archive after 30 days without an update, manual archive, archived section in the panel, and restore that keeps the original `updated_at` while recording `reactivatedAt` for a fresh 30-day grace period.
 - `/handoff` command → current agent reads the demo item → rewrites title, summary and body → calls `handoff_save`.

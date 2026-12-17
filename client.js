@@ -191,7 +191,18 @@ window.__ModuleLoader__.load({
         font: 'inherit',
         fontSize: 13,
       },
-      tagRow: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 14 },
+      tagRow: { display: 'flex', gap: 8, alignItems: 'center', marginBottom: 14, minWidth: 0 },
+      tagTrack: {
+        display: 'flex',
+        flexWrap: 'nowrap',
+        gap: 6,
+        overflow: 'hidden',
+        flex: '1 1 0',
+        minWidth: 0,
+        maxHeight: 30,
+        alignItems: 'center',
+      },
+      tagTrackOpen: { flexWrap: 'wrap', maxHeight: 'none' },
       tagChip: {
         appearance: 'none',
         border: '1px solid var(--dsw-alias-border-l2)',
@@ -202,6 +213,8 @@ window.__ModuleLoader__.load({
         font: 'inherit',
         fontSize: 12,
         cursor: 'pointer',
+        whiteSpace: 'nowrap',
+        flexShrink: 0,
       },
       tagChipActive: {
         borderColor: 'var(--dsw-alias-brand-primary)',
@@ -244,6 +257,8 @@ window.__ModuleLoader__.load({
       const [searchResult, setSearchResult] = useState(null)
       const [searching, setSearching] = useState(false)
       const [activeTag, setActiveTag] = useState(null)
+      const [tagsExpanded, setTagsExpanded] = useState(false)
+      const [expandedCardTags, setExpandedCardTags] = useState({})
       const [indexView, setIndexView] = useState(null)
       const [historyView, setHistoryView] = useState(null)
       const pageRef = React.useRef(null)
@@ -1140,18 +1155,31 @@ window.__ModuleLoader__.load({
               ? h(
                   'div',
                   { style: styles.tagRow },
-                  h('span', { style: styles.fieldHint }, '标签：'),
-                  ...allTags.map((tag) =>
-                    h(
-                      'button',
-                      {
-                        key: tag,
-                        type: 'button',
-                        style: { ...styles.tagChip, ...(activeTag === tag ? styles.tagChipActive : {}) },
-                        onClick: () => setActiveTag((current) => (current === tag ? null : tag)),
-                      },
-                      tag,
+                  h('span', { style: { ...styles.fieldHint, flexShrink: 0 } }, '标签：'),
+                  h(
+                    'div',
+                    { style: { ...styles.tagTrack, ...(tagsExpanded ? styles.tagTrackOpen : {}) } },
+                    ...allTags.map((tag) =>
+                      h(
+                        'button',
+                        {
+                          key: tag,
+                          type: 'button',
+                          style: { ...styles.tagChip, ...(activeTag === tag ? styles.tagChipActive : {}) },
+                          onClick: () => setActiveTag((current) => (current === tag ? null : tag)),
+                        },
+                        tag,
+                      ),
                     ),
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      style: { ...styles.button, padding: '3px 10px', fontSize: 12, flexShrink: 0 },
+                      onClick: () => setTagsExpanded((current) => !current),
+                    },
+                    tagsExpanded ? '收起' : '展开全部',
                   ),
                 )
               : null,
@@ -1308,6 +1336,43 @@ window.__ModuleLoader__.load({
           )
         : null
 
+      const renderCardTags = (item) => {
+        const tags = Array.isArray(item.keywords) ? item.keywords : []
+        if (!isLibrary || tags.length === 0) return null
+        const expanded = Boolean(expandedCardTags[item.id])
+        return h(
+          'div',
+          { style: { ...styles.tagRow, margin: '-6px 0 12px' } },
+          h('span', { style: { ...styles.fieldHint, flexShrink: 0 } }, '标签：'),
+          h(
+            'div',
+            { style: { ...styles.tagTrack, ...(expanded ? styles.tagTrackOpen : {}) } },
+            ...tags.map((tag) =>
+              h(
+                'button',
+                {
+                  key: tag,
+                  type: 'button',
+                  style: { ...styles.tagChip, ...(activeTag === tag ? styles.tagChipActive : {}) },
+                  onClick: () => setActiveTag((current) => (current === tag ? null : tag)),
+                },
+                tag,
+              ),
+            ),
+          ),
+          h(
+            'button',
+            {
+              type: 'button',
+              style: { ...styles.button, padding: '3px 10px', fontSize: 12, flexShrink: 0 },
+              onClick: () =>
+                setExpandedCardTags((current) => ({ ...current, [item.id]: !current[item.id] })),
+            },
+            expanded ? '收起' : '展开全部',
+          ),
+        )
+      }
+
       return h(
         'div',
         { style: styles.page, 'data-handoff-panel': true, ref: pageRef },
@@ -1436,20 +1501,7 @@ window.__ModuleLoader__.load({
                         '匹配：' + searchSnippets.get(item.id),
                       )
                     : null,
-                  isLibrary && Array.isArray(item.keywords) && item.keywords.length > 0
-                    ? h(
-                        'div',
-                        {
-                          style: {
-                            color: 'var(--dsw-alias-label-secondary)',
-                            fontSize: 12,
-                            lineHeight: '18px',
-                            margin: '-6px 0 12px',
-                          },
-                        },
-                        '关键词：' + item.keywords.join('、'),
-                      )
-                    : null,
+                  renderCardTags(item),
                   h(
                     'div',
                     { style: styles.meta },
@@ -1533,6 +1585,7 @@ window.__ModuleLoader__.load({
                               '匹配：' + searchSnippets.get(item.id),
                             )
                           : null,
+                        renderCardTags(item),
                         h(
                           'div',
                           { style: styles.meta },

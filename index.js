@@ -429,19 +429,32 @@ async function loadLibraryArchiveFile() {
   }
 }
 
-async function commitLibraryIndexAndArchive(indexFile, oldIndexText, newIndexText, newArchiveText) {
+async function readLibraryArchiveText() {
+  try {
+    return await fs.readFile(LIBRARY_ARCHIVE_FILE, 'utf8')
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null
+    throw error
+  }
+}
+
+async function commitLibraryIndexAndArchive(indexFile, oldIndexText, oldArchiveText, newIndexText, newArchiveText) {
   await fs.mkdir(DATA_DIR, { recursive: true })
   const indexTemp = indexFile + '.handoff-tmp-' + process.pid + '-' + randomUUID()
   const archiveTemp = LIBRARY_ARCHIVE_FILE + '.handoff-tmp-' + process.pid + '-' + randomUUID()
   await fs.writeFile(indexTemp, newIndexText, 'utf8')
   await fs.writeFile(archiveTemp, newArchiveText, 'utf8')
   try {
-    await fs.rename(indexTemp, indexFile)
+    await fs.rename(archiveTemp, LIBRARY_ARCHIVE_FILE)
     try {
-      await fs.rename(archiveTemp, LIBRARY_ARCHIVE_FILE)
+      await fs.rename(indexTemp, indexFile)
     } catch (error) {
       try {
-        await fs.writeFile(indexFile, oldIndexText, 'utf8')
+        if (oldArchiveText === null) {
+          await fs.rm(LIBRARY_ARCHIVE_FILE, { force: true })
+        } else {
+          await fs.writeFile(LIBRARY_ARCHIVE_FILE, oldArchiveText, 'utf8')
+        }
       } catch (rollbackError) {
         await appendLog({
           type: 'library-archive-rollback-error',
@@ -519,6 +532,7 @@ async function archiveLibraryItem(libraryDir, args) {
     throw Object.assign(new Error('REVISION_MISMATCH: 交接单已被修改，请刷新后重试'), { statusCode: 409 })
   }
   const archive = await loadLibraryArchiveFile()
+  const oldArchiveText = await readLibraryArchiveText()
   if (archive.items[entry.sourceFile]) {
     throw Object.assign(new Error('这份交接单已经在归档区里'), { statusCode: 409 })
   }
@@ -553,6 +567,7 @@ async function archiveLibraryItem(libraryDir, args) {
   await commitLibraryIndexAndArchive(
     index.indexFile,
     index.indexText,
+    oldArchiveText,
     newLines.join(index.eol),
     JSON.stringify(archive, null, 2) + '\n',
   )
@@ -572,6 +587,7 @@ async function restoreArchivedLibraryItem(libraryDir, args) {
   const archive = await loadLibraryArchiveFile()
   const record = archive.items[id]
   if (!record) throw Object.assign(new Error(`归档区里没有这份交接单：${id}`), { statusCode: 404 })
+  const oldArchiveText = await readLibraryArchiveText()
   const index = await readLibraryIndex(libraryDir)
   if (!index) throw Object.assign(new Error('交接单库不存在或缺少 _index.md'), { statusCode: 404 })
   if (index.entries.some((item) => item.sourceFile === record.id)) {
@@ -595,6 +611,7 @@ async function restoreArchivedLibraryItem(libraryDir, args) {
   await commitLibraryIndexAndArchive(
     index.indexFile,
     index.indexText,
+    oldArchiveText,
     newLines.join(index.eol),
     JSON.stringify(archive, null, 2) + '\n',
   )

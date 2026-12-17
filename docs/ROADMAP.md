@@ -2,7 +2,7 @@
 
 This is the public roadmap for `dsh-handoff`. It describes direction, not a delivery promise.
 
-## Current preview (`0.1.0-alpha.9`)
+## Current preview (`0.1.0-alpha.10`)
 
 Working and verified on Windows with DSH `0.3.0-rc.2`:
 
@@ -12,6 +12,9 @@ Working and verified on Windows with DSH `0.3.0-rc.2`:
 - Panel editor for real items: title, summary, Markdown body; safe save writes the item file and `_index.md`, updates timestamps, keeps up to three pre-save backups, and rejects stale revisions.
 - `/handoff <topic>` for real items: reads the full item, asks the current agent to rewrite title/summary/body via dedicated tools, binds that topic to the session, records the session title, and reuses the same revision/backup-safe save path. Falls back to the isolated demo only when no real library is configured.
 - Backup panel for real items: lists up to three pre-save snapshots, previews a snapshot's full content, restores with a pre-restore backup, and offers one-click undo by restoring the newest backup.
+- Backup diff view: compares a snapshot with the current title, summary, keywords and body lines.
+- Search and tags: full-text search (active bodies + archived metadata), keyword/tag filtering, keyword editing in the editor, and an operation-history panel.
+- Index check/rebuild: validates `_index.md` against active files (missing rows, duplicates, archived-in-index, missing files), and rebuilds safely after backing up the old index.
 - Archive flow for real items: hourly/startup auto-archive after 30 days without an update, manual archive, archived section in the panel, and restore that keeps the original `updated_at` while recording `reactivatedAt` for a fresh 30-day grace period.
 - `/handoff` command → current agent reads the demo item → rewrites title, summary and body → calls `handoff_save`.
 - Revision check and one backup of the previous demo version per save.
@@ -20,9 +23,9 @@ Working and verified on Windows with DSH `0.3.0-rc.2`:
 
 ## Next: make it useful for real handoffs
 
-1. **Backup diff preview** — compare a snapshot to the current version; list/preview/restore and one-click undo are already in the panel.
-2. **Index** — generate/sync `_index.md` from active items; archived items are already excluded.
-3. **Retrieval and navigation** — search, filters, tags, source-session jump, quick-continue prompt.
+1. **True cross-window/external edit sync** and an operation log API for third-party tools.
+2. **Retrieval polish** — source-session jump, quick-continue prompt, saved filters.
+3. **Packaging** — npm bundle, tests in the public repo, broader DSH/OS support.
 
 ## Later
 

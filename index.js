@@ -29,7 +29,9 @@ const LIBRARY_STATE_FILE = path.join(DATA_DIR, 'library-state.json')
 const LIBRARY_BACKUP_DIR = path.join(DATA_DIR, 'library-backups')
 const LIBRARY_BINDINGS_FILE = path.join(DATA_DIR, 'library-bindings.json')
 const LIBRARY_ARCHIVE_FILE = path.join(DATA_DIR, 'library-archive.json')
+const LIBRARY_INDEX_BACKUP_DIR = path.join(DATA_DIR, 'library-index-backups')
 const MAX_LIBRARY_BACKUPS = 3
+const MAX_INDEX_BACKUPS = 10
 const ARCHIVE_AFTER_MS = 30 * 24 * 60 * 60 * 1000
 
 export const inject = ['tools', 'commands']
@@ -410,6 +412,7 @@ async function restoreLibraryBackup(libraryDir, args) {
       summary,
       content: parts.content,
       expectedRevision: current.revision,
+      ...(Array.isArray(snapshot.keywords) ? { keywords: snapshot.keywords } : {}),
     },
     { via: 'restore', reason: 'before-restore', lastSessionTitle: null, lastSessionId: null },
   )
@@ -768,6 +771,17 @@ async function saveLibraryItem(libraryDir, args, meta = {}) {
   const summary = String(args?.summary ?? '').trim()
   const content = String(args?.content ?? '').replace(/^\r?\n+/, '').trimEnd()
   const expectedRevision = String(args?.expectedRevision ?? '')
+  let keywordsUpdate = null
+  if (args && Object.prototype.hasOwnProperty.call(args, 'keywords')) {
+    const rawKeywords = Array.isArray(args.keywords) ? args.keywords : String(args.keywords ?? '').split(/[、,，]/)
+    keywordsUpdate = [
+      ...new Set(
+        rawKeywords
+          .map((keyword) => String(keyword ?? '').trim())
+          .filter(Boolean),
+      ),
+    ]
+  }
   if (!id) throw Object.assign(new Error('缺少交接单 id'), { statusCode: 400 })
   if (!title) throw Object.assign(new Error('标题不能为空'), { statusCode: 400 })
   if (!summary) throw Object.assign(new Error('内容简述不能为空'), { statusCode: 400 })
@@ -798,6 +812,7 @@ async function saveLibraryItem(libraryDir, args, meta = {}) {
   if (oldParts.length !== 5) {
     throw Object.assign(new Error('索引行格式不是 5 段，暂不自动改写'), { statusCode: 400 })
   }
+  if (keywordsUpdate !== null) oldParts[1] = '关键词：' + keywordsUpdate.join('、')
   oldParts[2] = '现状：' + summary
   oldParts[4] = timestamp
   const newLine = oldParts.join(' | ')
@@ -875,6 +890,8 @@ async function saveLibraryItem(libraryDir, args, meta = {}) {
     timestamp,
     source: meta.via ?? 'panel',
     backup: backup.name,
+    lastSessionTitle: meta.lastSessionTitle ?? null,
+    sessionId: meta.lastSessionId ?? null,
   })
   return {
     ok: true,
@@ -883,6 +900,7 @@ async function saveLibraryItem(libraryDir, args, meta = {}) {
     updatedAt: new Date().toISOString(),
     title,
     summary,
+    keywords: keywordsUpdate ?? entry.keywords,
     backup: backup.name,
     backupsPruned: backup.pruned,
   }
@@ -1007,6 +1025,497 @@ async function readLibraryItems(libraryDir) {
     items,
     missingFiles: items.filter((item) => item.missing).map((item) => item.sourceFile),
   }
+}
+
+function splitDiffLines(text) {
+  const normalized = String(text ?? '').replace(/\r\n?/g, '\n').replace(/\n+$/, '')
+  return normalized === '' ? [] : normalized.split('\n')
+}
+
+function computeLineDiff(oldText, newText) {
+  const before = splitDiffLines(oldText)
+  const after = splitDiffLines(newText)
+  let start = 0
+  while (start < before.length && start < after.length && before[start] === after[start]) start += 1
+  let endBefore = before.length - 1
+  let endAfter = after.length - 1
+  while (endBefore >= start && endAfter >= start && before[endBefore] === after[endAfter]) {
+    endBefore -= 1
+    endAfter -= 1
+  }
+  const lines = []
+  for (let i = 0; i < start; i += 1) lines.push({ op: 'same', text: before[i] })
+  const middleBefore = before.slice(start, endBefore + 1)
+  const middleAfter = after.slice(start, endAfter + 1)
+  if (middleBefore.length === 0) {
+    for (const text of middleAfter) lines.push({ op: 'add', text })
+  } else if (middleAfter.length === 0) {
+    for (const text of middleBefore) lines.push({ op: 'remove', text })
+  } else if (middleBefore.length * middleAfter.length > 4_000_000) {
+    for (const text of middleBefore) lines.push({ op: 'remove', text })
+    for (const text of middleAfter) lines.push({ op: 'add', text })
+  } else {
+    const rows = middleBefore.length
+    const columns = middleAfter.length
+    const table = Array.from({ length: rows + 1 }, () => new Uint16Array(columns + 1))
+    for (let i = rows - 1; i >= 0; i -= 1) {
+      for (let j = columns - 1; j >= 0; j -= 1) {
+        table[i][j] =
+          middleBefore[i] === middleAfter[j]
+            ? table[i + 1][j + 1] + 1
+            : Math.max(table[i + 1][j], table[i][j + 1])
+      }
+    }
+    let i = 0
+    let j = 0
+    while (i < rows && j < columns) {
+      if (middleBefore[i] === middleAfter[j]) {
+        lines.push({ op: 'same', text: middleBefore[i] })
+        i += 1
+        j += 1
+      } else if (table[i + 1][j] >= table[i][j + 1]) {
+        lines.push({ op: 'remove', text: middleBefore[i] })
+        i += 1
+      } else {
+        lines.push({ op: 'add', text: middleAfter[j] })
+        j += 1
+      }
+    }
+    while (i < rows) lines.push({ op: 'remove', text: middleBefore[i++] })
+    while (j < columns) lines.push({ op: 'add', text: middleAfter[j++] })
+  }
+  for (let i = endBefore + 1; i < before.length; i += 1) lines.push({ op: 'same', text: before[i] })
+  return {
+    lines,
+    summary: {
+      added: lines.filter((line) => line.op === 'add').length,
+      removed: lines.filter((line) => line.op === 'remove').length,
+      unchanged: lines.filter((line) => line.op === 'same').length,
+    },
+  }
+}
+
+async function getBackupDiff(libraryDir, args) {
+  const id = String(args?.id ?? '').trim()
+  const backupName = String(args?.name ?? '').trim()
+  if (!id || !backupName) throw Object.assign(new Error('缺少 id 或备份名'), { statusCode: 400 })
+  const current = await readLibraryItem(libraryDir, id)
+  const snapshot = await readLibraryBackupSnapshot(current.sourceFile, backupName)
+  const currentBody = await fs.readFile(path.join(libraryDir, current.sourceFile), 'utf8')
+  const snapshotTitle = cleanLegacyText(snapshot.title) || cleanLegacyText(splitTitleFromBody(snapshot.body).title) || current.name
+  const snapshotSummary = cleanLegacyText(snapshot.summaryRaw ?? snapshot.summary ?? '')
+  const snapshotKeywords = Array.isArray(snapshot.keywords) ? snapshot.keywords.map(String) : []
+  const currentKeywords = Array.isArray(current.keywords) ? current.keywords : []
+  const body = computeLineDiff(snapshot.body, currentBody)
+  return {
+    ok: true,
+    id: current.sourceFile,
+    name: current.name,
+    backupName,
+    capturedAt: snapshot.capturedAt ?? null,
+    currentRevision: current.revision,
+    title: { before: snapshotTitle, after: current.title, changed: snapshotTitle !== current.title },
+    summary: { before: snapshotSummary, after: current.summary, changed: snapshotSummary !== current.summary },
+    keywords: {
+      before: snapshotKeywords,
+      after: currentKeywords,
+      changed: snapshotKeywords.join('\u0000') !== currentKeywords.join('\u0000'),
+    },
+    body,
+  }
+}
+
+async function listLibraryTopicFiles(libraryDir) {
+  const entries = await fs.readdir(libraryDir, { withFileTypes: true })
+  return entries
+    .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith('.md') && entry.name !== '_index.md')
+    .map((entry) => entry.name)
+    .sort((left, right) => left.localeCompare(right, 'zh-CN'))
+}
+
+function deriveSummaryFromBody(body) {
+  const { content } = splitTitleFromBody(body)
+  const line = content
+    .split(/\r?\n/)
+    .map((value) => value.trim())
+    .find((value) => value && !value.startsWith('>') && !value.startsWith('#') && !value.startsWith('---'))
+  const cleaned = cleanLegacyText(line ?? '')
+  return cleaned.length > 90 ? cleaned.slice(0, 88) + '…' : cleaned || '（新交接单：还没有简述）'
+}
+
+async function analyzeLibraryIndex(libraryDir) {
+  const index = await readLibraryIndex(libraryDir)
+  if (!index) throw Object.assign(new Error('交接单库不存在或缺少 _index.md'), { statusCode: 404 })
+  let archive = { version: 1, items: {} }
+  try {
+    archive = await loadLibraryArchiveFile()
+  } catch (error) {
+    await appendLog({
+      type: 'library-index-archive-read-error',
+      at: new Date().toISOString(),
+      error: errorInfo(error),
+    })
+  }
+  const archivedIds = new Set(Object.keys(archive.items))
+  const files = await listLibraryTopicFiles(libraryDir)
+  const fileSet = new Set(files)
+  const activeFiles = files.filter((file) => !archivedIds.has(file))
+  const activeSet = new Set(activeFiles)
+  const issues = []
+  const seen = new Map()
+  for (const entry of index.entries) {
+    if (seen.has(entry.sourceFile)) {
+      issues.push({
+        code: 'duplicate-row',
+        severity: 'error',
+        itemId: entry.sourceFile,
+        message: `索引里重复出现：${entry.sourceFile}`,
+      })
+    } else {
+      seen.set(entry.sourceFile, entry.indexLineNumber)
+    }
+    if (archivedIds.has(entry.sourceFile)) {
+      issues.push({
+        code: 'archived-in-index',
+        severity: 'error',
+        itemId: entry.sourceFile,
+        message: `已归档条目仍在活跃索引里：${entry.sourceFile}`,
+      })
+    } else if (!fileSet.has(entry.sourceFile)) {
+      issues.push({
+        code: 'missing-file',
+        severity: 'error',
+        itemId: entry.sourceFile,
+        message: `索引列了文件，但文件不存在：${entry.sourceFile}`,
+      })
+    }
+  }
+  const range = topicsSectionRange(index.lines)
+  if (range) {
+    for (let i = range.start + 1; i < range.end; i += 1) {
+      const line = index.lines[i]
+      if (line.trim().startsWith('- ') && !readLegacyIndexRow(line)) {
+        issues.push({
+          code: 'malformed-row',
+          severity: 'error',
+          lineNumber: i + 1,
+          message: `话题清单第 ${i + 1} 行不是合法的 5 段索引行`,
+        })
+      }
+    }
+  }
+  for (const file of activeFiles) {
+    if (!seen.has(file)) {
+      issues.push({
+        code: 'missing-index-row',
+        severity: 'error',
+        itemId: file,
+        message: `活跃文件还没有索引行：${file}`,
+      })
+    }
+  }
+  for (const id of archivedIds) {
+    if (!fileSet.has(id)) {
+      issues.push({
+        code: 'archived-file-missing',
+        severity: 'warning',
+        itemId: id,
+        message: `归档记录指向的正文文件不存在：${id}`,
+      })
+    }
+  }
+  return {
+    ok: true,
+    healthy: !issues.some((issue) => issue.severity === 'error'),
+    issues,
+    errorCount: issues.filter((issue) => issue.severity === 'error').length,
+    warningCount: issues.filter((issue) => issue.severity === 'warning').length,
+    activeCount: activeFiles.length,
+    archivedCount: archivedIds.size,
+    indexEntryCount: index.entries.length,
+    activeFiles,
+    indexFile: index.indexFile,
+  }
+}
+
+async function backupLibraryIndex(indexText) {
+  await fs.mkdir(LIBRARY_INDEX_BACKUP_DIR, { recursive: true })
+  const name = `${stamp()}-index.md`
+  await fs.writeFile(path.join(LIBRARY_INDEX_BACKUP_DIR, name), indexText, 'utf8')
+  let names = []
+  try {
+    names = (await fs.readdir(LIBRARY_INDEX_BACKUP_DIR)).filter((value) => value.endsWith('.md')).sort()
+  } catch {
+    names = []
+  }
+  for (const oldName of names.slice(0, Math.max(0, names.length - MAX_INDEX_BACKUPS))) {
+    await fs.unlink(path.join(LIBRARY_INDEX_BACKUP_DIR, oldName)).catch(() => {})
+  }
+  return name
+}
+
+async function rebuildLibraryIndex(libraryDir) {
+  const index = await readLibraryIndex(libraryDir)
+  if (!index) throw Object.assign(new Error('交接单库不存在或缺少 _index.md'), { statusCode: 404 })
+  let archive = { version: 1, items: {} }
+  try {
+    archive = await loadLibraryArchiveFile()
+  } catch (error) {
+    await appendLog({
+      type: 'library-index-archive-read-error',
+      at: new Date().toISOString(),
+      error: errorInfo(error),
+    })
+  }
+  const archivedIds = new Set(Object.keys(archive.items))
+  const files = await listLibraryTopicFiles(libraryDir)
+  const activeFiles = files.filter((file) => !archivedIds.has(file))
+  const activeSet = new Set(activeFiles)
+  const entryByFile = new Map()
+  for (const entry of index.entries) {
+    if (!entryByFile.has(entry.sourceFile)) entryByFile.set(entry.sourceFile, entry)
+  }
+  const keptOrder = [...new Set(index.entries.map((entry) => entry.sourceFile).filter((file) => activeSet.has(file)))]
+  const newFiles = activeFiles.filter((file) => !entryByFile.has(file)).sort((left, right) => left.localeCompare(right, 'zh-CN'))
+  const ordered = [...keptOrder, ...newFiles]
+  const rows = []
+  const added = []
+  const removed = []
+  for (const entry of index.entries) {
+    if (!activeSet.has(entry.sourceFile) && !removed.includes(entry.sourceFile)) removed.push(entry.sourceFile)
+  }
+  for (const file of ordered) {
+    const existing = entryByFile.get(file)
+    if (existing) {
+      rows.push(existing.indexLine)
+      continue
+    }
+    try {
+      const stat = await fs.stat(path.join(libraryDir, file))
+      const body = await fs.readFile(path.join(libraryDir, file), 'utf8')
+      const parsed = splitTitleFromBody(body)
+      const summary = deriveSummaryFromBody(body)
+      const timestamp = formatLibraryTimestamp(new Date(stat.mtimeMs))
+      rows.push(`- \`${file}\` | 关键词： | 现状：${summary} | 待办： | ${timestamp}`)
+      added.push(file)
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error
+    }
+  }
+  const range = topicsSectionRange(index.lines)
+  if (!range) throw Object.assign(new Error('_index.md 里找不到“话题清单”分区'), { statusCode: 400 })
+  const newLines = [...index.lines.slice(0, range.start + 1), ...rows]
+  if (range.end < index.lines.length) newLines.push('')
+  newLines.push(...index.lines.slice(range.end))
+  if (newLines.join(index.eol) === index.indexText) {
+    return { ok: true, changed: false, added: [], removed: [], activeCount: activeFiles.length, message: '索引已经和活跃文件一致' }
+  }
+  const now = formatLibraryTimestamp()
+  for (let i = 0; i < newLines.length; i += 1) {
+    if (newLines[i].startsWith('> 最后更新：')) {
+      newLines[i] = '> 最后更新：' + now
+      break
+    }
+  }
+  const newIndexText = newLines.join(index.eol)
+  const backupName = await backupLibraryIndex(index.indexText)
+  const tempFile = index.indexFile + '.handoff-tmp-' + process.pid + '-' + randomUUID()
+  try {
+    await fs.writeFile(tempFile, newIndexText, 'utf8')
+    await fs.rename(tempFile, index.indexFile)
+  } finally {
+    await fs.rm(tempFile, { force: true }).catch(() => {})
+  }
+  await appendLog({
+    type: 'library-index-rebuild',
+    at: new Date().toISOString(),
+    added,
+    removed,
+    activeCount: activeFiles.length,
+    backup: backupName,
+  })
+  return {
+    ok: true,
+    changed: true,
+    added,
+    removed,
+    activeCount: activeFiles.length,
+    backup: backupName,
+  }
+}
+
+async function readLogEvents() {
+  try {
+    const raw = await fs.readFile(LOG_FILE, 'utf8')
+    return raw
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => {
+        try {
+          return JSON.parse(line)
+        } catch {
+          return null
+        }
+      })
+      .filter(Boolean)
+  } catch {
+    return []
+  }
+}
+
+function historyEntryFromLog(event) {
+  if (!event || typeof event.type !== 'string') return null
+  const at = event.at ?? null
+  if (event.type === 'library-save') {
+    const action =
+      event.source === 'handoff' ? '/handoff 保存' : event.source === 'restore' ? '从备份恢复' : '面板编辑保存'
+    return {
+      at,
+      kind: 'save',
+      action,
+      itemId: event.itemId ?? null,
+      source: event.source ?? null,
+      backup: event.backup ?? null,
+      fromRevision: event.fromRevision ?? null,
+      toRevision: event.toRevision ?? null,
+      timestamp: event.timestamp ?? null,
+      lastSessionTitle: event.lastSessionTitle ?? null,
+    }
+  }
+  if (event.type === 'library-archive') {
+    return {
+      at,
+      kind: 'archive',
+      action: event.reason === 'auto' ? '自动归档' : '手动归档',
+      itemId: event.itemId ?? null,
+      reason: event.reason ?? null,
+      originalUpdatedAt: event.originalUpdatedAt ?? null,
+    }
+  }
+  if (event.type === 'library-archive-restore') {
+    return {
+      at,
+      kind: 'restore-archive',
+      action: '恢复归档',
+      itemId: event.itemId ?? null,
+      reactivatedAt: event.reactivatedAt ?? null,
+      originalUpdatedAt: event.originalUpdatedAt ?? null,
+    }
+  }
+  if (event.type === 'library-index-rebuild') {
+    return {
+      at,
+      kind: 'index-rebuild',
+      action: '重建索引',
+      itemId: null,
+      added: event.added ?? [],
+      removed: event.removed ?? [],
+      backup: event.backup ?? null,
+    }
+  }
+  if (event.type === 'library-command-followup') {
+    return {
+      at,
+      kind: 'handoff-command',
+      action: '发起 /handoff 更新',
+      itemId: event.target ?? null,
+      lastSessionTitle: event.sessionTitle ?? null,
+    }
+  }
+  return null
+}
+
+async function listLibraryHistory(options = {}) {
+  const parsedLimit = Number.parseInt(String(options.limit ?? '50'), 10)
+  const limit = Math.min(Math.max(Number.isFinite(parsedLimit) ? parsedLimit : 50, 1), 200)
+  const itemId = String(options.itemId ?? '').trim()
+  const events = []
+  for (const event of await readLogEvents()) {
+    if (itemId && event.itemId !== itemId && event.target !== itemId) continue
+    const entry = historyEntryFromLog(event)
+    if (entry) events.push(entry)
+  }
+  events.sort((left, right) => String(right.at ?? '').localeCompare(String(left.at ?? '')))
+  return { ok: true, total: events.length, limit, events: events.slice(0, limit) }
+}
+
+function searchSnippet(bodyText, tokens) {
+  const text = String(bodyText ?? '').replace(/\s+/g, ' ').trim()
+  const lower = text.toLowerCase()
+  let found = -1
+  for (const token of tokens) {
+    const index = lower.indexOf(token)
+    if (index >= 0 && (found < 0 || index < found)) found = index
+  }
+  if (found < 0) return ''
+  const start = Math.max(0, found - 36)
+  const end = Math.min(text.length, found + 110)
+  return (start > 0 ? '…' : '') + text.slice(start, end).trim() + (end < text.length ? '…' : '')
+}
+
+async function searchLibrary(libraryDir, query) {
+  const originalQuery = String(query ?? '').trim()
+  const tokens = originalQuery.toLowerCase().split(/\s+/).filter(Boolean)
+  if (tokens.length === 0) return { ok: true, query: originalQuery, total: 0, hits: [] }
+  const library = await readLibraryItems(libraryDir)
+  if (!library) throw Object.assign(new Error('交接单库不存在或缺少 _index.md'), { statusCode: 404 })
+  let archived = []
+  try {
+    archived = await listArchivedLibraryItems()
+  } catch {
+    archived = []
+  }
+  const hits = []
+  for (const item of library.items) {
+    let body = ''
+    try {
+      body = await fs.readFile(path.join(libraryDir, item.sourceFile), 'utf8')
+    } catch {
+      body = ''
+    }
+    const fields = {
+      title: item.title,
+      summary: item.summary,
+      keywords: (item.keywords ?? []).join('、'),
+      todo: item.todo,
+      body,
+    }
+    const haystack = Object.values(fields).join('\n').toLowerCase()
+    if (!tokens.every((token) => haystack.includes(token))) continue
+    const matchedFields = Object.entries(fields)
+      .filter(([, value]) => tokens.some((token) => String(value).toLowerCase().includes(token)))
+      .map(([key]) => key)
+    hits.push({
+      id: item.id,
+      name: item.name,
+      title: item.title,
+      archived: false,
+      fields: matchedFields,
+      snippet: searchSnippet(fields.body || fields.summary, tokens),
+    })
+  }
+  for (const item of archived) {
+    const fields = {
+      title: item.title,
+      summary: item.summary,
+      keywords: (item.keywords ?? []).join('、'),
+      todo: item.todo,
+    }
+    const haystack = Object.values(fields).join('\n').toLowerCase()
+    if (!tokens.every((token) => haystack.includes(token))) continue
+    const matchedFields = Object.entries(fields)
+      .filter(([, value]) => tokens.some((token) => String(value).toLowerCase().includes(token)))
+      .map(([key]) => key)
+    hits.push({
+      id: item.id,
+      name: item.name,
+      title: item.title,
+      archived: true,
+      fields: matchedFields,
+      snippet: searchSnippet(fields.summary || fields.title, tokens),
+    })
+  }
+  return { ok: true, query: originalQuery, total: hits.length, hits }
 }
 
 function sendJson(res, status, payload) {
@@ -1208,6 +1717,58 @@ async function handleHandoffApi(req, res) {
       const libraryDir = await getLibraryDir()
       const result = await restoreArchivedLibraryItem(libraryDir, payload)
       sendJson(res, 200, result)
+    } catch (error) {
+      sendJson(res, Number(error?.statusCode) || 500, { ok: false, error: errorInfo(error) })
+    }
+    return
+  }
+  if (req.method === 'GET' && pathname === '/handoff/api/backup-diff') {
+    try {
+      const id = requestUrl.searchParams.get('id')
+      const name = requestUrl.searchParams.get('name')
+      if (!id || !name) throw Object.assign(new Error('缺少 id 或 name 参数'), { statusCode: 400 })
+      const libraryDir = await getLibraryDir()
+      const result = await getBackupDiff(libraryDir, { id, name })
+      sendJson(res, 200, result)
+    } catch (error) {
+      sendJson(res, Number(error?.statusCode) || 500, { ok: false, error: errorInfo(error) })
+    }
+    return
+  }
+  if (req.method === 'GET' && pathname === '/handoff/api/index/check') {
+    try {
+      const libraryDir = await getLibraryDir()
+      sendJson(res, 200, await analyzeLibraryIndex(libraryDir))
+    } catch (error) {
+      sendJson(res, Number(error?.statusCode) || 500, { ok: false, error: errorInfo(error) })
+    }
+    return
+  }
+  if (req.method === 'POST' && pathname === '/handoff/api/index/rebuild') {
+    try {
+      const libraryDir = await getLibraryDir()
+      const result = await rebuildLibraryIndex(libraryDir)
+      sendJson(res, 200, result)
+    } catch (error) {
+      sendJson(res, Number(error?.statusCode) || 500, { ok: false, error: errorInfo(error) })
+    }
+    return
+  }
+  if (req.method === 'GET' && pathname === '/handoff/api/search') {
+    try {
+      const query = requestUrl.searchParams.get('q') ?? ''
+      const libraryDir = await getLibraryDir()
+      sendJson(res, 200, await searchLibrary(libraryDir, query))
+    } catch (error) {
+      sendJson(res, Number(error?.statusCode) || 500, { ok: false, error: errorInfo(error) })
+    }
+    return
+  }
+  if (req.method === 'GET' && pathname === '/handoff/api/history') {
+    try {
+      const limit = requestUrl.searchParams.get('limit') ?? '50'
+      const itemId = requestUrl.searchParams.get('id') ?? ''
+      sendJson(res, 200, await listLibraryHistory({ limit, itemId }))
     } catch (error) {
       sendJson(res, Number(error?.statusCode) || 500, { ok: false, error: errorInfo(error) })
     }

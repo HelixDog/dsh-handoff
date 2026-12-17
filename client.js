@@ -178,6 +178,54 @@ window.__ModuleLoader__.load({
       },
       metaLabel: { color: 'var(--dsw-alias-label-secondary)' },
       error: { color: 'var(--dsw-alias-state-error-primary)', fontSize: 13, lineHeight: '20px' },
+      toolbar: { display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 12 },
+      toolInput: {
+        boxSizing: 'border-box',
+        flex: '1 1 260px',
+        minWidth: 200,
+        border: '1px solid var(--dsw-alias-border-l2)',
+        background: 'var(--dsw-alias-bg-base)',
+        color: 'var(--dsw-alias-label-primary)',
+        borderRadius: 8,
+        padding: '7px 12px',
+        font: 'inherit',
+        fontSize: 13,
+      },
+      tagRow: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginBottom: 14 },
+      tagChip: {
+        appearance: 'none',
+        border: '1px solid var(--dsw-alias-border-l2)',
+        background: 'var(--dsw-alias-bg-layer-1)',
+        color: 'var(--dsw-alias-label-secondary)',
+        borderRadius: 999,
+        padding: '3px 10px',
+        font: 'inherit',
+        fontSize: 12,
+        cursor: 'pointer',
+      },
+      tagChipActive: {
+        borderColor: 'var(--dsw-alias-brand-primary)',
+        color: 'var(--dsw-alias-brand-primary)',
+        fontWeight: 600,
+      },
+      diffBox: {
+        marginTop: 12,
+        border: '1px solid var(--dsw-alias-border-l2)',
+        borderRadius: 10,
+        padding: '12px 14px',
+        background: 'var(--dsw-alias-bg-base)',
+      },
+      diffLine: {
+        whiteSpace: 'pre-wrap',
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+        fontSize: 12,
+        lineHeight: '20px',
+        padding: '1px 4px',
+        borderRadius: 4,
+      },
+      diffAdd: { background: 'rgba(46, 160, 67, 0.16)' },
+      diffRemove: { background: 'rgba(248, 81, 73, 0.16)' },
+      diffSame: { color: 'var(--dsw-alias-label-secondary)' },
       footer: {
         marginTop: 22,
         color: 'var(--dsw-alias-label-secondary)',
@@ -192,6 +240,12 @@ window.__ModuleLoader__.load({
       const [editor, setEditor] = useState(null)
       const [backupView, setBackupView] = useState(null)
       const [flash, setFlash] = useState(null)
+      const [searchText, setSearchText] = useState('')
+      const [searchResult, setSearchResult] = useState(null)
+      const [searching, setSearching] = useState(false)
+      const [activeTag, setActiveTag] = useState(null)
+      const [indexView, setIndexView] = useState(null)
+      const [historyView, setHistoryView] = useState(null)
       const pageRef = React.useRef(null)
 
       const load = useCallback(async () => {
@@ -229,8 +283,10 @@ window.__ModuleLoader__.load({
       }, [load])
 
       useEffect(() => {
-        if ((editor || backupView) && pageRef.current) pageRef.current.scrollTo({ top: 0, behavior: 'smooth' })
-      }, [editor?.id, backupView?.id])
+        if ((editor || backupView || indexView || historyView) && pageRef.current) {
+          pageRef.current.scrollTo({ top: 0, behavior: 'smooth' })
+        }
+      }, [editor?.id, backupView?.id, indexView?.openedAt, historyView?.openedAt])
 
       useEffect(() => {
         if (!flash) return undefined
@@ -246,6 +302,8 @@ window.__ModuleLoader__.load({
 
       const openEditor = async (item) => {
         setBackupView(null)
+        setIndexView(null)
+        setHistoryView(null)
         setFlash(null)
         setEditor({ status: 'loading', id: item.id, name: item.name || item.title, error: null })
         try {
@@ -266,6 +324,7 @@ window.__ModuleLoader__.load({
             title: doc.title || '',
             summary: doc.summary || '',
             content: doc.content || '',
+            keywords: Array.isArray(doc.keywords) ? doc.keywords.join('、') : '',
             expectedRevision: doc.revision,
             error: null,
           })
@@ -294,6 +353,10 @@ window.__ModuleLoader__.load({
               title: editor.title,
               summary: editor.summary,
               content: editor.content,
+              keywords: String(editor.keywords || '')
+                .split(/[、,，]/)
+                .map((value) => value.trim())
+                .filter(Boolean),
               expectedRevision: editor.expectedRevision,
             }),
           })
@@ -311,6 +374,8 @@ window.__ModuleLoader__.load({
 
       const openBackups = async (item) => {
         setEditor(null)
+        setIndexView(null)
+        setHistoryView(null)
         setFlash(null)
         setBackupView({
           status: 'loading',
@@ -319,6 +384,7 @@ window.__ModuleLoader__.load({
           revision: null,
           list: [],
           preview: null,
+          diff: null,
           restoring: null,
           error: null,
         })
@@ -339,6 +405,7 @@ window.__ModuleLoader__.load({
             revision: payload.revision,
             list: Array.isArray(payload.backups) ? payload.backups : [],
             preview: null,
+            diff: null,
             restoring: null,
             error: null,
           })
@@ -350,6 +417,7 @@ window.__ModuleLoader__.load({
             revision: null,
             list: [],
             preview: null,
+            diff: null,
             restoring: null,
             error: String(error?.message ?? error),
           })
@@ -369,9 +437,37 @@ window.__ModuleLoader__.load({
           if (!response.ok || payload?.ok !== true) {
             throw new Error(payload?.error?.message ?? payload?.error ?? `HTTP ${response.status}`)
           }
-          setBackupView((current) => (current ? { ...current, preview: payload.backup, error: null } : current))
+          setBackupView((current) => (current ? { ...current, preview: payload.backup, diff: null, error: null } : current))
         } catch (error) {
           setBackupView((current) => (current ? { ...current, error: String(error?.message ?? error) } : current))
+        }
+      }
+
+      const viewBackupDiff = async (name) => {
+        if (!backupView) return
+        setBackupView((current) =>
+          current
+            ? { ...current, diff: { status: 'loading', name, data: null, error: null }, preview: null, error: null }
+            : current,
+        )
+        try {
+          const response = await fetch(
+            '/handoff/api/backup-diff?id=' + encodeURIComponent(backupView.id) + '&name=' + encodeURIComponent(name),
+            { method: 'GET', credentials: 'same-origin', headers: { accept: 'application/json' } },
+          )
+          const payload = await response.json().catch(() => null)
+          if (!response.ok || payload?.ok !== true) {
+            throw new Error(payload?.error?.message ?? payload?.error ?? `HTTP ${response.status}`)
+          }
+          setBackupView((current) =>
+            current ? { ...current, diff: { status: 'ready', name, data: payload, error: null }, error: null } : current,
+          )
+        } catch (error) {
+          setBackupView((current) =>
+            current
+              ? { ...current, diff: { status: 'error', name, data: null, error: String(error?.message ?? error) } }
+              : current,
+          )
         }
       }
 
@@ -455,6 +551,120 @@ window.__ModuleLoader__.load({
         }
       }
 
+      const runSearch = async () => {
+        const query = searchText.trim()
+        if (!query) {
+          setSearchResult(null)
+          return
+        }
+        setSearching(true)
+        try {
+          const response = await fetch('/handoff/api/search?q=' + encodeURIComponent(query), {
+            method: 'GET',
+            credentials: 'same-origin',
+            headers: { accept: 'application/json' },
+          })
+          const payload = await response.json().catch(() => null)
+          if (!response.ok || payload?.ok !== true) {
+            throw new Error(payload?.error?.message ?? payload?.error ?? `HTTP ${response.status}`)
+          }
+          setSearchResult(payload)
+        } catch (error) {
+          setSearchResult({ query, total: 0, hits: [], error: String(error?.message ?? error) })
+        } finally {
+          setSearching(false)
+        }
+      }
+
+      const clearSearch = () => {
+        setSearchText('')
+        setSearchResult(null)
+      }
+
+      const loadIndexCheck = async () => {
+        const response = await fetch('/handoff/api/index/check', {
+          method: 'GET',
+          credentials: 'same-origin',
+          headers: { accept: 'application/json' },
+        })
+        const payload = await response.json().catch(() => null)
+        if (!response.ok || payload?.ok !== true) {
+          throw new Error(payload?.error?.message ?? payload?.error ?? `HTTP ${response.status}`)
+        }
+        return payload
+      }
+
+      const openIndexView = async () => {
+        setEditor(null)
+        setBackupView(null)
+        setHistoryView(null)
+        setIndexView({ status: 'loading', openedAt: Date.now(), check: null, busy: false, error: null })
+        try {
+          const check = await loadIndexCheck()
+          setIndexView({ status: 'ready', openedAt: Date.now(), check, busy: false, error: null })
+        } catch (error) {
+          setIndexView({ status: 'error', openedAt: Date.now(), check: null, busy: false, error: String(error?.message ?? error) })
+        }
+      }
+
+      const closeIndexView = () => setIndexView(null)
+
+      const rebuildIndex = async () => {
+        if (!window.confirm('重新生成索引会根据当前活跃文件重写 _index.md，并先备份旧索引。继续吗？')) return
+        setIndexView((current) => (current ? { ...current, busy: true, error: null } : current))
+        try {
+          const response = await fetch('/handoff/api/index/rebuild', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json', accept: 'application/json' },
+            body: '{}',
+          })
+          const payload = await response.json().catch(() => null)
+          if (!response.ok || payload?.ok !== true) {
+            throw new Error(payload?.error?.message ?? payload?.error ?? `HTTP ${response.status}`)
+          }
+          await load()
+          const check = await loadIndexCheck()
+          setIndexView((current) => (current ? { ...current, status: 'ready', busy: false, check, error: null } : current))
+          setFlash(
+            payload.changed
+              ? `已重新生成索引（新增 ${(payload.added ?? []).length} 行，移除 ${(payload.removed ?? []).length} 行），旧索引已备份。`
+              : '索引已经是健康的，没有改动。',
+          )
+        } catch (error) {
+          setIndexView((current) => (current ? { ...current, busy: false, error: String(error?.message ?? error) } : current))
+        }
+      }
+
+      const openHistory = async () => {
+        setEditor(null)
+        setBackupView(null)
+        setIndexView(null)
+        setHistoryView({ status: 'loading', openedAt: Date.now(), events: [], total: 0, error: null })
+        try {
+          const response = await fetch('/handoff/api/history?limit=60', {
+            method: 'GET',
+            credentials: 'same-origin',
+            headers: { accept: 'application/json' },
+          })
+          const payload = await response.json().catch(() => null)
+          if (!response.ok || payload?.ok !== true) {
+            throw new Error(payload?.error?.message ?? payload?.error ?? `HTTP ${response.status}`)
+          }
+          setHistoryView({
+            status: 'ready',
+            openedAt: Date.now(),
+            events: Array.isArray(payload.events) ? payload.events : [],
+            total: payload.total ?? 0,
+            error: null,
+          })
+        } catch (error) {
+          setHistoryView({ status: 'error', openedAt: Date.now(), events: [], total: 0, error: String(error?.message ?? error) })
+        }
+      }
+
+      const closeHistory = () => setHistoryView(null)
+
       const isLibrary = state.mode === 'library'
       const leadText = isLibrary
         ? '本机交接单库：显示序号、名称、内容简述、最后更新时间等。点“编辑”修改内容，点“备份”查看/恢复旧版本，点“归档”移到下方归档区。'
@@ -533,6 +743,19 @@ window.__ModuleLoader__.load({
                       value: editor.summary,
                       disabled: editor.status === 'saving',
                       onChange: updateEditorField('summary'),
+                    }),
+                  ),
+                  h(
+                    'label',
+                    { style: styles.field },
+                    h('span', { style: styles.fieldLabel }, '关键词 / 标签'),
+                    h('span', { style: styles.fieldHint }, '用顿号或逗号分隔；写入 _index.md 的关键词字段，也会显示为列表里的标签筛选。'),
+                    h('input', {
+                      type: 'text',
+                      style: styles.input,
+                      value: editor.keywords || '',
+                      disabled: editor.status === 'saving',
+                      onChange: updateEditorField('keywords'),
                     }),
                   ),
                   h(
@@ -678,6 +901,16 @@ window.__ModuleLoader__.load({
                               'button',
                               {
                                 type: 'button',
+                                style: styles.button,
+                                disabled: Boolean(backupView.restoring),
+                                onClick: () => void viewBackupDiff(backup.name),
+                              },
+                              '对比当前',
+                            ),
+                            h(
+                              'button',
+                              {
+                                type: 'button',
                                 style: styles.primaryButton,
                                 disabled: Boolean(backupView.restoring),
                                 onClick: () => void restoreBackup(backup.name),
@@ -726,7 +959,351 @@ window.__ModuleLoader__.load({
                         ),
                       )
                     : null,
+                  backupView.diff
+                    ? h(
+                        'div',
+                        { style: styles.diffBox },
+                        h(
+                          'div',
+                          { style: { ...styles.fieldLabel, marginBottom: 6 } },
+                          '差异：备份 → 当前',
+                        ),
+                        backupView.diff.status === 'loading'
+                          ? h('div', { style: styles.fieldHint }, '正在对比…')
+                          : null,
+                        backupView.diff.status === 'error'
+                          ? h('div', { style: styles.error }, '对比失败：' + (backupView.diff.error ?? '未知错误'))
+                          : null,
+                        backupView.diff.status === 'ready' && backupView.diff.data
+                          ? h(
+                              React.Fragment,
+                              null,
+                              h(
+                                'div',
+                                { style: { ...styles.fieldHint, marginBottom: 8 } },
+                                '正文：+' +
+                                  backupView.diff.data.body.summary.added +
+                                  ' 行，-' +
+                                  backupView.diff.data.body.summary.removed +
+                                  ' 行，未变 ' +
+                                  backupView.diff.data.body.summary.unchanged +
+                                  ' 行。备份时间：' +
+                                  formatTime(backupView.diff.data.capturedAt),
+                              ),
+                              backupView.diff.data.title.changed
+                                ? h(
+                                    'div',
+                                    { style: { marginBottom: 5, fontSize: 13, whiteSpace: 'pre-wrap' } },
+                                    h('strong', null, '标题：'),
+                                    ' ' + backupView.diff.data.title.before + ' → ' + backupView.diff.data.title.after,
+                                  )
+                                : null,
+                              backupView.diff.data.summary.changed
+                                ? h(
+                                    'div',
+                                    { style: { marginBottom: 5, fontSize: 13, whiteSpace: 'pre-wrap' } },
+                                    h('strong', null, '简述：'),
+                                    ' ' + (backupView.diff.data.summary.before || '（无）') + ' → ' + backupView.diff.data.summary.after,
+                                  )
+                                : null,
+                              backupView.diff.data.keywords.changed
+                                ? h(
+                                    'div',
+                                    { style: { marginBottom: 5, fontSize: 13, whiteSpace: 'pre-wrap' } },
+                                    h('strong', null, '关键词：'),
+                                    ' ' +
+                                      (backupView.diff.data.keywords.before.join('、') || '（无）') +
+                                      ' → ' +
+                                      (backupView.diff.data.keywords.after.join('、') || '（无）'),
+                                  )
+                                : null,
+                              !backupView.diff.data.title.changed &&
+                              !backupView.diff.data.summary.changed &&
+                              !backupView.diff.data.keywords.changed
+                                ? h('div', { style: styles.fieldHint }, '标题、简述、关键词没有变化。')
+                                : null,
+                              backupView.diff.data.body.summary.added === 0 && backupView.diff.data.body.summary.removed === 0
+                                ? h('div', { style: { ...styles.fieldHint, marginTop: 6 } }, '正文没有变化。')
+                                : h(
+                                    'div',
+                                    {
+                                      style: {
+                                        marginTop: 8,
+                                        paddingTop: 8,
+                                        borderTop: '1px solid var(--dsw-alias-border-l1)',
+                                        maxHeight: 440,
+                                        overflow: 'auto',
+                                      },
+                                    },
+                                    backupView.diff.data.body.lines.map((line, index) =>
+                                      h(
+                                        'div',
+                                        {
+                                          key: index,
+                                          style: {
+                                            ...styles.diffLine,
+                                            ...(line.op === 'add'
+                                              ? styles.diffAdd
+                                              : line.op === 'remove'
+                                                ? styles.diffRemove
+                                                : styles.diffSame),
+                                          },
+                                        },
+                                        (line.op === 'add' ? '+ ' : line.op === 'remove' ? '- ' : '  ') + (line.text || ' '),
+                                      ),
+                                    ),
+                                  ),
+                            )
+                          : null,
+                      )
+                    : null,
                 )
+              : null,
+          )
+        : null
+
+      const searchActive = Boolean(searchResult?.query)
+      const searchIds = searchActive ? new Set((searchResult.hits ?? []).map((hit) => hit.id)) : null
+      const searchSnippets = searchActive ? new Map((searchResult.hits ?? []).map((hit) => [hit.id, hit.snippet])) : null
+      const allTags = [...new Set([...state.items, ...state.archivedItems].flatMap((item) => item.keywords ?? []))].sort(
+        (left, right) => left.localeCompare(right, 'zh-CN'),
+      )
+      const matchesFilters = (item) =>
+        (!searchIds || searchIds.has(item.id)) && (!activeTag || (item.keywords ?? []).includes(activeTag))
+      const visibleItems = state.items.filter(matchesFilters)
+      const visibleArchived = state.archivedItems.filter(matchesFilters)
+      const visibleTotal = visibleItems.length + visibleArchived.length
+      const filterActive = searchActive || Boolean(activeTag)
+      const knownItems = new Map(
+        [...state.items, ...state.archivedItems].map((item) => [item.id, item.name || item.title || item.id]),
+      )
+
+      const toolbarView = isLibrary
+        ? h(
+            React.Fragment,
+            null,
+            h(
+              'div',
+              { style: styles.toolbar },
+              h('input', {
+                type: 'search',
+                style: styles.toolInput,
+                placeholder: '搜索名称、简述、关键词、标签或正文…',
+                value: searchText,
+                onChange: (event) => {
+                  const value = event.target.value
+                  setSearchText(value)
+                  if (!value.trim()) setSearchResult(null)
+                },
+                onKeyDown: (event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    void runSearch()
+                  }
+                },
+              }),
+              h(
+                'button',
+                { type: 'button', style: styles.button, disabled: searching, onClick: () => void runSearch() },
+                searching ? '搜索中…' : '搜索',
+              ),
+              searchActive || searchText
+                ? h('button', { type: 'button', style: styles.button, onClick: clearSearch }, '清空搜索')
+                : null,
+              h('button', { type: 'button', style: styles.button, onClick: () => void openIndexView() }, '索引校验'),
+              h('button', { type: 'button', style: styles.button, onClick: () => void openHistory() }, '操作历史'),
+            ),
+            searchActive && searchResult?.error
+              ? h('div', { style: { ...styles.error, marginBottom: 8 } }, '搜索失败：' + searchResult.error)
+              : null,
+            searchActive && !searchResult?.error
+              ? h(
+                  'div',
+                  { style: { ...styles.fieldHint, marginBottom: 8 } },
+                  '搜索“' +
+                    searchResult.query +
+                    '”：' +
+                    searchResult.total +
+                    ' 条匹配' +
+                    (activeTag ? '（标签“' + activeTag + '”筛选后 ' + visibleTotal + ' 条）' : '') +
+                    '。匹配正文时会在条目下方显示摘录。',
+                )
+              : null,
+            activeTag
+              ? h(
+                  'div',
+                  { style: { ...styles.fieldHint, marginBottom: 8 } },
+                  '标签“' + activeTag + '”筛选，当前显示 ' + visibleTotal + ' 条；再点一次标签可取消。',
+                )
+              : null,
+            allTags.length > 0
+              ? h(
+                  'div',
+                  { style: styles.tagRow },
+                  h('span', { style: styles.fieldHint }, '标签：'),
+                  ...allTags.map((tag) =>
+                    h(
+                      'button',
+                      {
+                        key: tag,
+                        type: 'button',
+                        style: { ...styles.tagChip, ...(activeTag === tag ? styles.tagChipActive : {}) },
+                        onClick: () => setActiveTag((current) => (current === tag ? null : tag)),
+                      },
+                      tag,
+                    ),
+                  ),
+                )
+              : null,
+          )
+        : null
+
+      const indexViewNode = indexView
+        ? h(
+            'div',
+            { style: { ...styles.card, marginBottom: 18 }, 'data-handoff-index-check': true },
+            h(
+              'div',
+              { style: styles.sectionHead },
+              h('h2', { style: styles.sectionTitle }, '索引校验'),
+              h(
+                'button',
+                { type: 'button', style: styles.button, disabled: indexView.busy, onClick: closeIndexView },
+                '关闭',
+              ),
+            ),
+            indexView.error
+              ? h('div', { style: { ...styles.error, marginBottom: 8 }, role: 'alert' }, indexView.error)
+              : null,
+            indexView.status === 'loading'
+              ? h('div', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 13 } }, '正在检查 _index.md 与活跃文件…')
+              : null,
+            indexView.status === 'ready' && indexView.check
+              ? h(
+                  React.Fragment,
+                  null,
+                  h(
+                    'div',
+                    { style: { ...styles.fieldHint, marginBottom: 8 } },
+                    '活跃文件 ' +
+                      indexView.check.activeCount +
+                      ' 个，索引行 ' +
+                      indexView.check.indexEntryCount +
+                      ' 条，归档 ' +
+                      indexView.check.archivedCount +
+                      ' 份。',
+                  ),
+                  indexView.check.healthy
+                    ? h(
+                        'div',
+                        { style: { ...styles.fieldHint, marginBottom: 8 } },
+                        indexView.check.issues.length === 0
+                          ? '索引与活跃文件一致，没有问题。'
+                          : '没有错误；另有 ' + indexView.check.warningCount + ' 条提醒。',
+                      )
+                    : h(
+                        'div',
+                        { style: { ...styles.error, marginBottom: 8 } },
+                        '发现 ' + indexView.check.errorCount + ' 个错误。可以查看下面的问题，再点“重新生成索引”。',
+                      ),
+                  indexView.check.issues.length > 0
+                    ? h(
+                        'ul',
+                        { style: { margin: '0 0 10px', paddingLeft: 20, fontSize: 13, lineHeight: '22px' } },
+                        ...indexView.check.issues.map((issue, index) =>
+                          h(
+                            'li',
+                            {
+                              key: index,
+                              style:
+                                issue.severity === 'error'
+                                  ? { color: 'var(--dsw-alias-state-error-primary)' }
+                                  : { color: 'var(--dsw-alias-label-secondary)' },
+                            },
+                            '[' + issue.code + '] ' + issue.message,
+                          ),
+                        ),
+                      )
+                    : null,
+                  h(
+                    'div',
+                    { style: { ...styles.actions, marginBottom: 0 } },
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        style: styles.primaryButton,
+                        disabled: indexView.busy,
+                        onClick: () => void rebuildIndex(),
+                      },
+                      indexView.busy ? '正在重建…' : '重新生成索引',
+                    ),
+                  ),
+                  h(
+                    'div',
+                    { style: { ...styles.fieldHint, marginTop: 8 } },
+                    '重新生成会以当前活跃文件为准：保留合法的已有行，补上缺失行，移除不存在/已归档/重复行。旧索引会备份到 ' +
+                      '~/.dsh/handoff/library-index-backups/（最多留 10 份）。',
+                  ),
+                )
+              : null,
+          )
+        : null
+
+      const historyViewNode = historyView
+        ? h(
+            'div',
+            { style: { ...styles.card, marginBottom: 18 }, 'data-handoff-history': true },
+            h(
+              'div',
+              { style: styles.sectionHead },
+              h(
+                'h2',
+                { style: styles.sectionTitle },
+                '操作历史' + (historyView.status === 'ready' ? '（' + historyView.total + '）' : ''),
+              ),
+              h('button', { type: 'button', style: styles.button, onClick: closeHistory }, '关闭'),
+            ),
+            historyView.error
+              ? h('div', { style: { ...styles.error, marginBottom: 8 }, role: 'alert' }, historyView.error)
+              : null,
+            historyView.status === 'loading'
+              ? h('div', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 13 } }, '正在读取操作历史…')
+              : null,
+            historyView.status === 'ready' && historyView.events.length === 0
+              ? h('div', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 13 } }, '还没有操作记录。')
+              : null,
+            historyView.status === 'ready'
+              ? historyView.events.map((event, index) => {
+                  const itemName = event.itemId
+                    ? knownItems.get(event.itemId) || String(event.itemId).replace(/\.md$/i, '')
+                    : '全库'
+                  const details = []
+                  if ((event.kind === 'handoff-command' || event.kind === 'save') && event.lastSessionTitle) {
+                    details.push('对话：' + event.lastSessionTitle)
+                  }
+                  if (event.kind === 'archive' || event.kind === 'restore-archive') {
+                    if (event.originalUpdatedAt) details.push('原更新时间：' + event.originalUpdatedAt)
+                  }
+                  if (event.kind === 'index-rebuild') {
+                    details.push('新增 ' + (event.added ?? []).length + ' 行，移除 ' + (event.removed ?? []).length + ' 行')
+                  }
+                  if (event.backup && event.kind === 'save') details.push('备份：' + event.backup)
+                  return h(
+                    'div',
+                    { key: event.at + '-' + index, style: { borderTop: '1px solid var(--dsw-alias-border-l1)', padding: '9px 0' } },
+                    h(
+                      'div',
+                      { style: { display: 'flex', gap: 10, alignItems: 'baseline', flexWrap: 'wrap' } },
+                      h('strong', { style: { fontSize: 14 } }, event.action),
+                      h('span', { style: { fontSize: 13 } }, '《' + itemName + '》'),
+                      h('span', { style: { ...styles.fieldHint, marginLeft: 'auto' } }, formatTime(event.at)),
+                    ),
+                    details.length > 0
+                      ? h('div', { style: { ...styles.fieldHint, marginTop: 3 } }, details.join(' · '))
+                      : null,
+                  )
+                })
               : null,
           )
         : null
@@ -766,6 +1343,9 @@ window.__ModuleLoader__.load({
                 flash,
               )
             : null,
+          toolbarView,
+          indexViewNode,
+          historyViewNode,
           editorView,
           backupViewNode,
           h(
@@ -789,15 +1369,19 @@ window.__ModuleLoader__.load({
           state.status === 'error'
             ? h('div', { style: styles.error, role: 'alert' }, '读取失败：' + (state.error ?? '未知错误'))
             : null,
-          state.status === 'ready' && state.items.length === 0
+          state.status === 'ready' && visibleItems.length === 0
             ? h(
                 'div',
                 { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 13 } },
-                isLibrary ? '索引里还没有活跃交接单。' : '测试库为空。',
+                isLibrary
+                  ? filterActive
+                    ? '没有符合当前搜索/标签筛选的活跃交接单。'
+                    : '索引里还没有活跃交接单。'
+                  : '测试库为空。',
               )
             : null,
           state.status === 'ready'
-            ? state.items.map((item) =>
+            ? visibleItems.map((item) =>
                 h(
                   'article',
                   { key: item.id, style: styles.card },
@@ -845,6 +1429,13 @@ window.__ModuleLoader__.load({
                       : null,
                   ),
                   h('p', { style: styles.summary, title: item.summary || '' }, item.summary || '（无简述）'),
+                  searchSnippets?.get(item.id)
+                    ? h(
+                        'div',
+                        { style: { ...styles.fieldHint, margin: '-6px 0 10px' } },
+                        '匹配：' + searchSnippets.get(item.id),
+                      )
+                    : null,
                   isLibrary && Array.isArray(item.keywords) && item.keywords.length > 0
                     ? h(
                         'div',
@@ -889,7 +1480,16 @@ window.__ModuleLoader__.load({
                 h(
                   'div',
                   { style: { ...styles.sectionHead, marginTop: 22 } },
-                  h('h2', { style: styles.sectionTitle }, '已归档交接单（' + state.archivedItems.length + '）'),
+                  h(
+                    'h2',
+                    { style: styles.sectionTitle },
+                    '已归档交接单（' +
+                      visibleArchived.length +
+                      (filterActive && visibleArchived.length !== state.archivedItems.length
+                        ? ' / ' + state.archivedItems.length
+                        : '') +
+                      '）',
+                  ),
                 ),
                 state.archivedItems.length === 0
                   ? h(
@@ -897,7 +1497,13 @@ window.__ModuleLoader__.load({
                       { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 13, marginBottom: 14 } },
                       '还没有归档的交接单。超过 30 天没更新的会出现在这里；也可以点上面的“归档”手动归档。',
                     )
-                  : state.archivedItems.map((item) =>
+                  : filterActive && visibleArchived.length === 0
+                    ? h(
+                        'div',
+                        { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 13, marginBottom: 14 } },
+                        '没有符合当前搜索/标签筛选的已归档交接单。',
+                      )
+                    : visibleArchived.map((item) =>
                       h(
                         'article',
                         { key: 'archived-' + item.id, style: { ...styles.card, opacity: 0.94 } },
@@ -920,6 +1526,13 @@ window.__ModuleLoader__.load({
                           ),
                         ),
                         h('p', { style: styles.summary }, item.summary || '（无简述）'),
+                        searchSnippets?.get(item.id)
+                          ? h(
+                              'div',
+                              { style: { ...styles.fieldHint, margin: '-6px 0 10px' } },
+                              '匹配：' + searchSnippets.get(item.id),
+                            )
+                          : null,
                         h(
                           'div',
                           { style: styles.meta },

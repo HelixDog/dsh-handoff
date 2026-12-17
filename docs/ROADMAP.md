@@ -2,7 +2,7 @@
 
 This is the public roadmap for `dsh-handoff`. It describes direction, not a delivery promise.
 
-## Current preview (`0.1.0-beta.1`)
+## Current preview (`0.1.0-beta.2`)
 
 Working and verified on Windows with DSH `0.3.0-rc.2`:
 
@@ -11,6 +11,7 @@ Working and verified on Windows with DSH `0.3.0-rc.2`:
 - Real item list, editor (title, summary, keywords, body), revision checks, pre-save backups, backup preview/restore/undo and backup diff.
 - 30-day auto-archive, manual archive, archived section, and restore with a fresh grace period.
 - Full-text search (active bodies + archived metadata), tag filtering, collapsible global and per-card tag rows, and operation history.
+- First-open token-cost notice for `/handoff` with “do not show again” and a footer link to show it again; native folder picker for the configuration path.
 - Index validation and safe rebuild with backups of old indexes.
 - `/handoff <topic>` for real items: target binding, session-title recording, and the same revision/backup-safe save path. Falls back to the isolated demo only when no real library is configured.
 - Repository tests (`npm test`) on synthetic temp data, plus GitHub Actions on Ubuntu and Windows.

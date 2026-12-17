@@ -50,6 +50,16 @@ window.__ModuleLoader__.load({
       return item.lastSessionTitle || '未记录（旧数据）'
     }
 
+    const TOKEN_NOTICE_KEY = 'dsh-handoff:token-notice-dismissed'
+
+    function tokenNoticeDismissed() {
+      try {
+        return typeof window !== 'undefined' && window.localStorage.getItem(TOKEN_NOTICE_KEY) === '1'
+      } catch {
+        return false
+      }
+    }
+
     const styles = {
       page: {
         boxSizing: 'border-box',
@@ -247,7 +257,7 @@ window.__ModuleLoader__.load({
       },
     }
 
-    function HandoffPanel() {
+    function HandoffPanel({ pickDirectory } = {}) {
       const [state, setState] = useState({ status: 'loading', items: [], archivedItems: [], mode: 'demo', library: null, error: null })
       const [refreshing, setRefreshing] = useState(false)
       const [editor, setEditor] = useState(null)
@@ -262,6 +272,8 @@ window.__ModuleLoader__.load({
       const [indexView, setIndexView] = useState(null)
       const [historyView, setHistoryView] = useState(null)
       const [configView, setConfigView] = useState(null)
+      const [showTokenNotice, setShowTokenNotice] = useState(() => !tokenNoticeDismissed())
+      const [tokenNoticeDontShow, setTokenNoticeDontShow] = useState(false)
       const pageRef = React.useRef(null)
 
       const load = useCallback(async () => {
@@ -754,6 +766,52 @@ window.__ModuleLoader__.load({
             current ? { ...current, busy: false, error: String(error?.message ?? error) } : current,
           )
         }
+      }
+
+      const pickLibraryDirectory = async () => {
+        if (!configView) return
+        if (typeof pickDirectory !== 'function') {
+          setConfigView((current) =>
+            current ? { ...current, error: '当前 DSH 版本不支持文件夹选择器，请直接填写完整路径。' } : current,
+          )
+          return
+        }
+        setConfigView((current) => (current ? { ...current, busy: true, error: null } : current))
+        try {
+          const picked = await pickDirectory()
+          setConfigView((current) =>
+            current
+              ? { ...current, busy: false, ...(picked ? { libraryDir: picked, error: null } : {}) }
+              : current,
+          )
+        } catch (error) {
+          setConfigView((current) =>
+            current
+              ? { ...current, busy: false, error: '打开文件夹选择器失败：' + String(error?.message ?? error) }
+              : current,
+          )
+        }
+      }
+
+      const closeTokenNotice = () => {
+        if (tokenNoticeDontShow) {
+          try {
+            window.localStorage.setItem(TOKEN_NOTICE_KEY, '1')
+          } catch {
+            // localStorage unavailable: remember only for this session.
+          }
+        }
+        setShowTokenNotice(false)
+      }
+
+      const reopenTokenNotice = () => {
+        try {
+          window.localStorage.removeItem(TOKEN_NOTICE_KEY)
+        } catch {
+          // ignore storage failures
+        }
+        setTokenNoticeDontShow(false)
+        setShowTokenNotice(true)
       }
 
       const isLibrary = state.mode === 'library'
@@ -1322,24 +1380,49 @@ window.__ModuleLoader__.load({
                       )
                     : null,
                   h('label', { style: { ...styles.fieldHint, display: 'block', marginBottom: 4 } }, '交接单文件夹的完整路径'),
-                  h('input', {
-                    type: 'text',
-                    value: configView.libraryDir,
-                    disabled: configView.busy || configLocked,
-                    placeholder: '例如 D:/workzone for dsh/personal/交接单',
-                    spellCheck: false,
-                    style: { ...styles.toolInput, width: '100%', boxSizing: 'border-box', marginBottom: 10 },
-                    onChange: (event) =>
-                      setConfigView((current) =>
-                        current ? { ...current, libraryDir: event.target.value, error: null } : current,
-                      ),
-                    onKeyDown: (event) => {
-                      if (event.key === 'Enter') {
-                        event.preventDefault()
-                        void saveConfig()
-                      }
-                    },
-                  }),
+                  h(
+                    'div',
+                    { style: { display: 'flex', gap: 8, alignItems: 'stretch', flexWrap: 'wrap', marginBottom: 10 } },
+                    h('input', {
+                      type: 'text',
+                      value: configView.libraryDir,
+                      disabled: configView.busy || configLocked,
+                      placeholder: '例如 D:/workzone for dsh/personal/交接单',
+                      spellCheck: false,
+                      style: { ...styles.toolInput, flex: '1 1 340px', minWidth: 0, boxSizing: 'border-box' },
+                      onChange: (event) =>
+                        setConfigView((current) =>
+                          current ? { ...current, libraryDir: event.target.value, error: null } : current,
+                        ),
+                      onKeyDown: (event) => {
+                        if (event.key === 'Enter') {
+                          event.preventDefault()
+                          void saveConfig()
+                        }
+                      },
+                    }),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        style: { ...styles.button, whiteSpace: 'nowrap' },
+                        disabled: configView.busy || configLocked || typeof pickDirectory !== 'function',
+                        title:
+                          typeof pickDirectory === 'function'
+                            ? '打开系统文件夹选择器，选中后点“保存并检查”'
+                            : '当前 DSH 版本不支持文件夹选择器，请直接填写路径',
+                        onClick: () => void pickLibraryDirectory(),
+                      },
+                      '选择文件夹…',
+                    ),
+                  ),
+                  typeof pickDirectory !== 'function'
+                    ? h(
+                        'div',
+                        { style: { ...styles.fieldHint, marginBottom: 8 } },
+                        '当前 DSH 版本没有提供文件夹选择器，请直接填写或粘贴完整路径。',
+                      )
+                    : null,
                   h(
                     'div',
                     { style: { ...styles.actions, marginBottom: 0 } },
@@ -1556,6 +1639,84 @@ window.__ModuleLoader__.load({
           ),
         )
       }
+
+      const tokenNoticeNode = showTokenNotice
+        ? h(
+            'div',
+            {
+              style: {
+                position: 'fixed',
+                inset: 0,
+                zIndex: 2000,
+                background: 'rgba(0, 0, 0, 0.4)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                padding: 24,
+              },
+              'data-handoff-token-notice': true,
+            },
+            h(
+              'div',
+              {
+                role: 'dialog',
+                'aria-modal': true,
+                'aria-labelledby': 'dsh-handoff-token-title',
+                style: {
+                  ...styles.card,
+                  width: 'min(560px, 100%)',
+                  maxHeight: '88vh',
+                  overflow: 'auto',
+                  borderColor: 'var(--dsw-alias-border-l2)',
+                  background: 'var(--dsw-alias-bg-base)',
+                  boxShadow: '0 18px 50px rgba(0, 0, 0, 0.3)',
+                  padding: '20px 22px',
+                },
+              },
+              h(
+                'h2',
+                { id: 'dsh-handoff-token-title', style: { ...styles.sectionTitle, marginBottom: 10, fontSize: 17 } },
+                '费用提醒：/handoff 会消耗 token',
+              ),
+              h(
+                'p',
+                { style: { margin: '0 0 10px', fontSize: 14, lineHeight: '23px' } },
+                '在对话里输入 /handoff 会让当前模型多跑一轮：读取目标交接单全文、重写并保存。这一轮会消耗 token，是否收费取决于你使用的模型提供方。',
+              ),
+              h(
+                'p',
+                { style: { margin: '0 0 10px', ...styles.fieldHint } },
+                '面板里的查看、编辑、保存、备份、恢复、归档、搜索、索引校验和配置目录都是本机操作，不会主动调用模型。',
+              ),
+              h(
+                'p',
+                { style: { margin: '0 0 14px', ...styles.fieldHint } },
+                '使用 /handoff 时，目标交接单的全文也会交给当前模型；请确认其中没有不想发送给模型提供方的敏感信息。',
+              ),
+              h(
+                'label',
+                {
+                  style: { display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: 13, marginBottom: 14 },
+                },
+                h('input', {
+                  type: 'checkbox',
+                  checked: tokenNoticeDontShow,
+                  onChange: (event) => setTokenNoticeDontShow(event.target.checked),
+                }),
+                '此后不再显示',
+              ),
+              h(
+                'div',
+                { style: { display: 'flex', justifyContent: 'flex-end', gap: 8 } },
+                h(
+                  'button',
+                  { type: 'button', style: styles.primaryButton, onClick: closeTokenNotice },
+                  '我知道了',
+                ),
+              ),
+            ),
+          )
+        : null
 
       return h(
         'div',
@@ -1804,19 +1965,42 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { style: styles.footer },
-            isLibrary
-              ? '数据目录：' + (state.library?.directory || '未配置') + '（保存自动备份，最多保留 3 份）'
-              : '演示数据目录：~/.dsh/handoff/test-store（可用 DSH_HANDOFF_DATA_DIR 覆盖）。真实交接单尚未接入。',
+            h(
+              'div',
+              null,
+              isLibrary
+                ? '数据目录：' + (state.library?.directory || '未配置') + '（保存自动备份，最多保留 3 份）'
+                : '演示数据目录：~/.dsh/handoff/test-store（可用 DSH_HANDOFF_DATA_DIR 覆盖）。真实交接单尚未接入。',
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                style: { ...styles.button, padding: '2px 8px', fontSize: 11, marginTop: 6 },
+                onClick: reopenTokenNotice,
+              },
+              '重新显示费用提醒',
+            ),
           ),
         ),
+        tokenNoticeNode,
       )
     }
 
     return {
       inject: ['slots'],
       apply(ctx) {
+        const uiWorkspace = ctx.get('uiWorkspace')
+        const PanelWithDirectoryPicker = (props) =>
+          h(HandoffPanel, {
+            ...props,
+            pickDirectory:
+              uiWorkspace && typeof uiWorkspace.pickDirectory === 'function'
+                ? () => uiWorkspace.pickDirectory()
+                : null,
+          })
         ctx.slots.inject('main', () =>
-          ctx.slots.register({ name: 'main', key: 'handoff' }, HandoffPanel),
+          ctx.slots.register({ name: 'main', key: 'handoff' }, PanelWithDirectoryPicker),
         )
         ctx.slots.inject('sidebar.panellist', () =>
           ctx.slots.register(

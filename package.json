@@ -1,9 +1,9 @@
 {
   "name": "dsh-handoff",
-  "version": "0.1.0-alpha.11",
+  "version": "0.1.0-beta.1",
   "private": true,
   "type": "module",
-  "description": "Early preview of a native handoff plugin for DeepSeek Harness: a sidebar panel and a self-contained /handoff demo loop.",
+  "description": "A native handoff manager for DeepSeek Harness: panel editing, backups, archive, search, index checks and /handoff.",
   "author": "HelixDog",
   "license": "MIT",
   "homepage": "https://github.com/HelixDog/dsh-handoff#readme",
@@ -12,6 +12,9 @@
     "url": "https://github.com/HelixDog/dsh-handoff.git"
   },
   "main": "index.js",
+  "scripts": {
+    "test": "node --test"
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",

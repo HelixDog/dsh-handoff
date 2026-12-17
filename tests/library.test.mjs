@@ -1,0 +1,442 @@
+import { after, afterEach, beforeEach, test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+// All tests use synthetic handoff data in a temporary directory. No personal
+// handoff file and no user ~/.dsh data is read or written.
+const testDir = path.dirname(fileURLToPath(import.meta.url))
+const repoDir = path.resolve(testDir, '..')
+const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-handoff-test-'))
+const dataDir = path.join(root, 'data')
+process.env.DSH_HANDOFF_DATA_DIR = dataDir
+delete process.env.DSH_HANDOFF_LIBRARY
+const { __test: api } = await import(pathToFileURL(path.join(repoDir, 'index.js')).href)
+
+const row = (file, options = {}) => {
+  const keywords = options.keywords ?? '标签'
+  const summary = options.summary ?? '内容涵盖：摘要。'
+  const todo = options.todo ?? ''
+  const timestamp = options.timestamp ?? '2026-12-17 12:00'
+  return `- \`${file}\` | 关键词：${keywords} | 现状：${summary} | 待办：${todo} | ${timestamp}`
+}
+
+const defaultFiles = {
+  'alpha.md': '# Alpha 标题\n\n## 一、Alpha 内容\nalpha 正文 苹果。\n',
+  'beta.md': '# Beta 标题\n\n## 二、Beta 内容\nbeta 正文 香蕉。\n',
+}
+
+async function makeLibrary(name, options = {}) {
+  const dir = path.join(root, 'libraries', name)
+  await mkdir(dir, { recursive: true })
+  const rows =
+    options.rows ??
+    [
+      row('alpha.md', { keywords: '标签A、标签B', summary: '内容涵盖：Alpha 摘要。' }),
+      row('beta.md', { keywords: '标签B、标签C', summary: '内容涵盖：Beta 摘要。', timestamp: '2026-12-17 11:00' }),
+    ]
+  const indexText =
+    options.indexText ??
+    ['# 交接单总目录', '', '> 最后更新：2026-12-17 12:00', '', '## 话题清单', '', ...rows, '', '## 说明', '', '测试用索引。', ''].join(
+      '\n',
+    )
+  await writeFile(path.join(dir, '_index.md'), indexText, 'utf8')
+  for (const [file, body] of Object.entries({ ...defaultFiles, ...(options.files ?? {}) })) {
+    await writeFile(path.join(dir, file), body, 'utf8')
+  }
+  return dir
+}
+
+async function readJson(file) {
+  return JSON.parse(await readFile(file, 'utf8'))
+}
+
+beforeEach(async () => {
+  await rm(dataDir, { recursive: true, force: true })
+  await rm(path.join(root, 'libraries'), { recursive: true, force: true })
+  await mkdir(dataDir, { recursive: true })
+  delete process.env.DSH_HANDOFF_LIBRARY
+})
+
+afterEach(() => {
+  delete process.env.DSH_HANDOFF_LIBRARY
+})
+
+after(async () => {
+  await rm(root, { recursive: true, force: true })
+})
+
+test('读取索引并过滤不安全文件名', async () => {
+  assert.equal(api.isSafeLibraryFileName('话题.md'), true)
+  assert.equal(api.isSafeLibraryFileName('a b.md'), true)
+  assert.equal(api.isSafeLibraryFileName('../evil.md'), false)
+  assert.equal(api.isSafeLibraryFileName('sub/a.md'), false)
+  assert.equal(api.isSafeLibraryFileName('_index.md'), false)
+  assert.equal(api.isSafeLibraryFileName('a.txt'), false)
+
+  const lib = await makeLibrary('unsafe-index', {
+    rows: [
+      row('alpha.md', { keywords: '标签A' }),
+      row('../evil.md', { keywords: '坏文件' }),
+    ],
+  })
+  const index = await api.readLibraryIndex(lib)
+  assert.deepEqual(index.entries.map((entry) => entry.sourceFile), ['alpha.md'])
+  const check = await api.analyzeLibraryIndex(lib)
+  assert.equal(check.issues.some((issue) => issue.code === 'malformed-row'), true)
+  assert.equal(check.healthy, false)
+})
+
+test('编辑保存：写前备份、关键词、revision 冲突与差异', async () => {
+  const lib = await makeLibrary('edit')
+  const original = await api.readLibraryItem(lib, 'alpha.md')
+  const beforeBackupNames = await api.listLibraryBackupSummaries('alpha.md')
+  assert.equal(beforeBackupNames.length, 0)
+
+  await assert.rejects(
+    () =>
+      api.saveLibraryItem(lib, {
+        id: 'alpha.md',
+        title: 'Alpha 新标题',
+        summary: '内容涵盖：Alpha 新摘要。',
+        content: '新的 alpha 正文。',
+        expectedRevision: 'stale-revision',
+      }),
+    (error) => error.statusCode === 409,
+  )
+
+  const saved = await api.saveLibraryItem(lib, {
+    id: 'alpha.md',
+    title: 'Alpha 新标题',
+    summary: '内容涵盖：Alpha 新摘要。',
+    content: '新的 alpha 正文。\n第二行。',
+    keywords: ['标签A', '新标签', '新标签'],
+    expectedRevision: original.revision,
+  })
+  assert.equal(saved.ok, true)
+  assert.equal(saved.title, 'Alpha 新标题')
+  const edited = await api.readLibraryItem(lib, 'alpha.md')
+  assert.equal(edited.title, 'Alpha 新标题')
+  assert.equal(edited.summary, '内容涵盖：Alpha 新摘要。')
+  assert.deepEqual(edited.keywords, ['标签A', '新标签'])
+  assert.equal(edited.updatedVia, 'panel')
+  assert.match(edited.content, /新的 alpha 正文/)
+  assert.notEqual(edited.revision, original.revision)
+
+  const backups = await api.listLibraryBackupSummaries('alpha.md')
+  assert.equal(backups.length, 1)
+  assert.equal(backups[0].reason, 'before-save')
+  const diff = await api.getBackupDiff(lib, { id: 'alpha.md', name: backups[0].name })
+  assert.equal(diff.title.changed, true)
+  assert.equal(diff.summary.changed, true)
+  assert.equal(diff.keywords.changed, true)
+  assert.ok(diff.body.summary.added > 0)
+  assert.ok(diff.body.lines.some((line) => line.op === 'add' && line.text.includes('新的 alpha 正文')))
+
+  const restored = await api.restoreLibraryBackup(lib, {
+    id: 'alpha.md',
+    backup: backups[0].name,
+    expectedRevision: edited.revision,
+  })
+  assert.equal(restored.ok, true)
+  const restoredItem = await api.readLibraryItem(lib, 'alpha.md')
+  assert.equal(restoredItem.title, original.title)
+  assert.equal(restoredItem.summary, original.summary)
+  assert.deepEqual(restoredItem.keywords, original.keywords)
+  assert.equal(restoredItem.content.trim(), original.content.trim())
+  assert.equal(restoredItem.updatedVia, 'restore')
+})
+
+test('归档、恢复归档与自动归档', async () => {
+  const lib = await makeLibrary('archive')
+  const beta = await api.readLibraryItem(lib, 'beta.md')
+  await api.archiveLibraryItem(lib, {
+    id: 'beta.md',
+    expectedRevision: beta.revision,
+    reason: 'manual',
+    now: new Date('2026-12-17T05:00:00Z'),
+  })
+  assert.equal((await api.readLibraryIndex(lib)).entries.some((entry) => entry.sourceFile === 'beta.md'), false)
+  let archived = await api.listArchivedLibraryItems()
+  assert.equal(archived.length, 1)
+  assert.equal(archived[0].id, 'beta.md')
+  assert.equal(archived[0].archiveReason, 'manual')
+
+  await api.restoreArchivedLibraryItem(lib, { id: 'beta.md' })
+  const restored = await api.readLibraryItem(lib, 'beta.md')
+  assert.equal(restored.updatedAt, beta.updatedAt)
+  assert.equal(restored.title, beta.title)
+  const archiveFile = await readJson(path.join(dataDir, 'library-archive.json'))
+  assert.equal(Object.keys(archiveFile.items).length, 0)
+  const state = await readJson(path.join(dataDir, 'library-state.json'))
+  assert.ok(state.items['beta.md'].reactivatedAt)
+  archived = await api.listArchivedLibraryItems()
+  assert.equal(archived.length, 0)
+
+  const stale = await makeLibrary('stale', {
+    rows: [
+      row('old.md', { keywords: '旧', summary: '内容涵盖：旧摘要。', timestamp: '2025-01-01 00:00' }),
+      row('new.md', { keywords: '新', summary: '内容涵盖：新摘要。', timestamp: '2026-12-16 00:00' }),
+    ],
+    files: {
+      'old.md': '# Old\n\n旧正文。\n',
+      'new.md': '# New\n\n新正文。\n',
+    },
+  })
+  const auto = await api.archiveStaleLibraryItems(stale, { now: new Date('2026-12-17T05:00:00Z') })
+  assert.deepEqual(auto.archived, ['old.md'])
+  const staleIndex = await api.readLibraryIndex(stale)
+  assert.deepEqual(staleIndex.entries.map((entry) => entry.sourceFile), ['new.md'])
+})
+
+test('索引校验与重建：补缺行、去重复/归档、健康时 no-op', async () => {
+  const healthy = await makeLibrary('healthy-index')
+  const noop = await api.rebuildLibraryIndex(healthy)
+  assert.equal(noop.changed, false)
+  assert.equal((await api.analyzeLibraryIndex(healthy)).healthy, true)
+
+  const lib = await makeLibrary('broken-index', {
+    rows: [
+      row('alpha.md', { summary: '内容涵盖：Alpha 摘要。' }),
+      row('alpha.md', { summary: '内容涵盖：重复摘要。' }),
+      row('beta.md', { summary: '内容涵盖：Beta 摘要。' }),
+    ],
+    files: {
+      'gamma.md': '# Gamma\n\nGamma 正文。\n',
+    },
+  })
+  const betaRow = row('beta.md', { summary: '内容涵盖：Beta 摘要。' })
+  await writeFile(
+    path.join(dataDir, 'library-archive.json'),
+    JSON.stringify(
+      {
+        version: 1,
+        items: {
+          'beta.md': {
+            id: 'beta.md',
+            name: 'beta',
+            title: 'Beta 标题',
+            summary: '内容涵盖：Beta 摘要。',
+            keywords: ['标签'],
+            timestamp: '2026-12-17 11:00',
+            indexLine: betaRow,
+            indexLineNumber: 3,
+            archivedAt: '2026-12-17T05:00:00.000Z',
+            reason: 'manual',
+            updatedVia: 'legacy-index',
+          },
+        },
+      },
+      null,
+      2,
+    ),
+    'utf8',
+  )
+  const before = await api.analyzeLibraryIndex(lib)
+  assert.equal(before.healthy, false)
+  assert.ok(before.issues.some((issue) => issue.code === 'duplicate-row'))
+  assert.ok(before.issues.some((issue) => issue.code === 'archived-in-index'))
+  assert.ok(before.issues.some((issue) => issue.code === 'missing-index-row'))
+
+  const rebuilt = await api.rebuildLibraryIndex(lib)
+  assert.equal(rebuilt.changed, true)
+  assert.deepEqual(rebuilt.added, ['gamma.md'])
+  assert.deepEqual(rebuilt.removed.sort(), ['beta.md'])
+  const after = await api.analyzeLibraryIndex(lib)
+  assert.equal(after.healthy, true)
+  assert.equal(after.activeCount, 2)
+  assert.equal(after.indexEntryCount, 2)
+  assert.ok(rebuilt.backup)
+  const indexBackups = await readdir(path.join(dataDir, 'library-index-backups'))
+  assert.ok(indexBackups.some((name) => name.endsWith('-index.md')))
+})
+
+test('全文搜索与操作历史', async () => {
+  const lib = await makeLibrary('search-history')
+  const alpha = await api.readLibraryItem(lib, 'alpha.md')
+  await api.saveLibraryItem(lib, {
+    id: 'alpha.md',
+    title: alpha.title,
+    summary: alpha.summary,
+    content: 'alpha 正文 苹果 特殊词蓝莓。',
+    keywords: ['标签A', '蓝莓标签'],
+    expectedRevision: alpha.revision,
+  })
+  const beta = await api.readLibraryItem(lib, 'beta.md')
+  await api.archiveLibraryItem(lib, {
+    id: 'beta.md',
+    expectedRevision: beta.revision,
+    reason: 'manual',
+  })
+
+  const bodySearch = await api.searchLibrary(lib, '蓝莓')
+  assert.equal(bodySearch.hits.length, 1)
+  assert.equal(bodySearch.hits[0].id, 'alpha.md')
+  assert.equal(bodySearch.hits[0].archived, false)
+
+  const andSearch = await api.searchLibrary(lib, '标签A 蓝莓')
+  assert.deepEqual(andSearch.hits.map((hit) => hit.id), ['alpha.md'])
+
+  const archivedSearch = await api.searchLibrary(lib, 'Beta 摘要')
+  assert.equal(archivedSearch.hits.length, 1)
+  assert.equal(archivedSearch.hits[0].id, 'beta.md')
+  assert.equal(archivedSearch.hits[0].archived, true)
+
+  const history = await api.listLibraryHistory({ limit: 30 })
+  assert.ok(history.events.some((event) => event.kind === 'save' && event.itemId === 'alpha.md'))
+  assert.ok(history.events.some((event) => event.kind === 'archive' && event.itemId === 'beta.md'))
+  const filtered = await api.listLibraryHistory({ limit: 30, itemId: 'beta.md' })
+  assert.ok(filtered.events.length >= 1)
+  assert.ok(filtered.events.every((event) => event.itemId === 'beta.md'))
+})
+
+test('配置引导：保存、验证、备份与环境变量覆盖', async () => {
+  const first = await makeLibrary('config-first')
+  const second = await makeLibrary('config-second')
+  const initial = await api.getLibraryConfig()
+  assert.equal(initial.source, 'default')
+  assert.equal(initial.envOverride, false)
+
+  const saved = await api.saveLibraryConfig(first)
+  assert.equal(saved.ok, true)
+  assert.equal(saved.source, 'settings')
+  assert.equal(saved.hasIndex, true)
+  assert.equal(saved.activeCount, 2)
+  assert.equal(saved.settingsBackup, null)
+  assert.equal(await api.getLibraryDir(), scriptedResolved(first))
+  const settings = await readJson(path.join(dataDir, 'settings.json'))
+  assert.equal(settings.libraryDir, scriptedResolved(first))
+
+  const savedSecond = await api.saveLibraryConfig(second)
+  assert.equal(savedSecond.libraryDir, scriptedResolved(second))
+  assert.ok(savedSecond.settingsBackup)
+  const settingBackups = await readdir(path.join(dataDir, 'library-settings-backups'))
+  assert.ok(settingBackups.includes(savedSecond.settingsBackup))
+
+  await assert.rejects(() => api.saveLibraryConfig('relative/path'), (error) => error.statusCode === 400)
+  await assert.rejects(
+    () => api.saveLibraryConfig(path.join(root, 'missing-directory')),
+    (error) => error.statusCode === 400,
+  )
+  const emptyDir = path.join(root, 'empty-directory')
+  await mkdir(emptyDir, { recursive: true })
+  await assert.rejects(() => api.saveLibraryConfig(emptyDir), (error) => error.statusCode === 400)
+  const badIndexDir = path.join(root, 'bad-index')
+  await mkdir(badIndexDir, { recursive: true })
+  await writeFile(path.join(badIndexDir, '_index.md'), '# 不是交接单\n\n没有话题清单。\n', 'utf8')
+  await assert.rejects(() => api.saveLibraryConfig(badIndexDir), (error) => error.statusCode === 400)
+
+  process.env.DSH_HANDOFF_LIBRARY = first
+  await assert.rejects(() => api.saveLibraryConfig(second), (error) => error.statusCode === 409)
+  const overridden = await api.getLibraryConfig()
+  assert.equal(overridden.envOverride, true)
+  assert.equal(overridden.source, 'environment')
+  delete process.env.DSH_HANDOFF_LIBRARY
+
+  const history = await api.listLibraryHistory({ limit: 20 })
+  assert.ok(history.events.some((event) => event.kind === 'config' && event.libraryDir === scriptedResolved(second)))
+})
+
+test('安全边界：换行/竖线、备份路径穿越、非法归档记录', async () => {
+  const lib = await makeLibrary('security')
+  const alpha = await api.readLibraryItem(lib, 'alpha.md')
+  const base = {
+    id: 'alpha.md',
+    title: alpha.title,
+    summary: alpha.summary,
+    content: alpha.content,
+    expectedRevision: alpha.revision,
+  }
+  await assert.rejects(
+    () => api.saveLibraryItem(lib, { ...base, summary: '第一行\n第二行' }),
+    (error) => error.statusCode === 400,
+  )
+  await assert.rejects(
+    () => api.saveLibraryItem(lib, { ...base, summary: '左边 | 右边' }),
+    (error) => error.statusCode === 400,
+  )
+  await assert.rejects(
+    () => api.saveLibraryItem(lib, { ...base, title: '标题\n换行' }),
+    (error) => error.statusCode === 400,
+  )
+  await assert.rejects(
+    () => api.saveLibraryItem(lib, { ...base, keywords: ['好标签', '坏|标签'] }),
+    (error) => error.statusCode === 400,
+  )
+  const unchanged = await api.readLibraryItem(lib, 'alpha.md')
+  assert.equal(unchanged.revision, alpha.revision)
+
+  await assert.rejects(
+    () => api.readLibraryBackupSnapshot('alpha.md', '../evil.json'),
+    (error) => error.statusCode === 400,
+  )
+  await assert.rejects(
+    () => api.readLibraryBackupSnapshot('../evil.md', 'fake.json'),
+    (error) => error.statusCode === 400,
+  )
+
+  await writeFile(
+    path.join(dataDir, 'library-archive.json'),
+    JSON.stringify(
+      {
+        version: 1,
+        items: {
+          '../evil.md': {
+            id: '../evil.md',
+            indexLine: row('../evil.md'),
+          },
+        },
+      },
+      null,
+      2,
+    ),
+    'utf8',
+  )
+  const archived = await api.listArchivedLibraryItems()
+  assert.equal(archived.length, 0)
+  await assert.rejects(
+    () => api.restoreArchivedLibraryItem(lib, { id: '../evil.md' }),
+    (error) => error.statusCode === 400,
+  )
+})
+
+test('/handoff 中间层：目标匹配、会话绑定与 UserMessage role', async () => {
+  const lib = await makeLibrary('command')
+  process.env.DSH_HANDOFF_LIBRARY = lib
+  const messages = []
+  const agent = {
+    id: 'session-test',
+    session: 'session-test',
+    followup: async (message) => {
+      messages.push(message)
+    },
+  }
+
+  const first = await api.commandDefinition.handler({ agent, rawInput: 'alpha 补充一点今天的情况' })
+  assert.equal(first.kind, 'success')
+  assert.equal(messages.length, 1)
+  assert.equal(messages[0].role, 'user')
+  assert.equal(messages[0].source.kind, 'handoff')
+  assert.match(messages[0].content[0].text, /handoff_library_read/)
+  assert.match(messages[0].content[0].text, /alpha\.md/)
+  assert.match(messages[0].content[0].text, /补充一点今天的情况/)
+  const bindings = await api.loadLibraryBindings()
+  assert.equal(bindings.sessions['session-test'], 'alpha.md')
+
+  const second = await api.commandDefinition.handler({ agent, rawInput: '继续补充' })
+  assert.equal(second.kind, 'success')
+  assert.equal(messages.length, 2)
+  assert.equal(messages[1].role, 'user')
+  assert.match(messages[1].content[0].text, /alpha\.md/)
+  assert.match(messages[1].content[0].text, /继续补充/)
+
+  const unknown = await api.commandDefinition.handler({ agent: { id: 'other-session', followup: async () => {} }, rawInput: '不存在的话题' })
+  assert.equal(unknown.kind, 'error')
+})
+
+function scriptedResolved(value) {
+  // saveLibraryConfig stores the normalized path with forward slashes.
+  return path.resolve(value).replace(/\\/g, '/')
+}

@@ -261,6 +261,7 @@ window.__ModuleLoader__.load({
       const [expandedCardTags, setExpandedCardTags] = useState({})
       const [indexView, setIndexView] = useState(null)
       const [historyView, setHistoryView] = useState(null)
+      const [configView, setConfigView] = useState(null)
       const pageRef = React.useRef(null)
 
       const load = useCallback(async () => {
@@ -298,10 +299,10 @@ window.__ModuleLoader__.load({
       }, [load])
 
       useEffect(() => {
-        if ((editor || backupView || indexView || historyView) && pageRef.current) {
+        if ((editor || backupView || indexView || historyView || configView) && pageRef.current) {
           pageRef.current.scrollTo({ top: 0, behavior: 'smooth' })
         }
-      }, [editor?.id, backupView?.id, indexView?.openedAt, historyView?.openedAt])
+      }, [editor?.id, backupView?.id, indexView?.openedAt, historyView?.openedAt, configView?.openedAt])
 
       useEffect(() => {
         if (!flash) return undefined
@@ -319,6 +320,7 @@ window.__ModuleLoader__.load({
         setBackupView(null)
         setIndexView(null)
         setHistoryView(null)
+        setConfigView(null)
         setFlash(null)
         setEditor({ status: 'loading', id: item.id, name: item.name || item.title, error: null })
         try {
@@ -391,6 +393,7 @@ window.__ModuleLoader__.load({
         setEditor(null)
         setIndexView(null)
         setHistoryView(null)
+        setConfigView(null)
         setFlash(null)
         setBackupView({
           status: 'loading',
@@ -613,6 +616,7 @@ window.__ModuleLoader__.load({
         setEditor(null)
         setBackupView(null)
         setHistoryView(null)
+        setConfigView(null)
         setIndexView({ status: 'loading', openedAt: Date.now(), check: null, busy: false, error: null })
         try {
           const check = await loadIndexCheck()
@@ -655,6 +659,7 @@ window.__ModuleLoader__.load({
         setEditor(null)
         setBackupView(null)
         setIndexView(null)
+        setConfigView(null)
         setHistoryView({ status: 'loading', openedAt: Date.now(), events: [], total: 0, error: null })
         try {
           const response = await fetch('/handoff/api/history?limit=60', {
@@ -680,13 +685,84 @@ window.__ModuleLoader__.load({
 
       const closeHistory = () => setHistoryView(null)
 
+      const openConfig = async () => {
+        setEditor(null)
+        setBackupView(null)
+        setIndexView(null)
+        setHistoryView(null)
+        setFlash(null)
+        setConfigView({ status: 'loading', openedAt: Date.now(), config: null, libraryDir: '', busy: false, error: null })
+        try {
+          const response = await fetch('/handoff/api/config', {
+            method: 'GET',
+            credentials: 'same-origin',
+            headers: { accept: 'application/json' },
+          })
+          const payload = await response.json().catch(() => null)
+          if (!response.ok || payload?.ok !== true) {
+            throw new Error(payload?.error?.message ?? payload?.error ?? `HTTP ${response.status}`)
+          }
+          const config = payload.config
+          const initialDir =
+            config?.source === 'settings' || config?.source === 'environment' ? config.libraryDir ?? '' : ''
+          setConfigView({
+            status: 'ready',
+            openedAt: Date.now(),
+            config,
+            libraryDir: initialDir,
+            busy: false,
+            error: null,
+          })
+        } catch (error) {
+          setConfigView({
+            status: 'error',
+            openedAt: Date.now(),
+            config: null,
+            libraryDir: '',
+            busy: false,
+            error: String(error?.message ?? error),
+          })
+        }
+      }
+
+      const closeConfig = () => setConfigView(null)
+
+      const saveConfig = async () => {
+        if (!configView) return
+        const libraryDir = String(configView.libraryDir ?? '').trim()
+        if (!libraryDir) {
+          setConfigView((current) => (current ? { ...current, error: '请先填写交接单文件夹的完整路径' } : current))
+          return
+        }
+        setConfigView((current) => (current ? { ...current, busy: true, error: null } : current))
+        try {
+          const response = await fetch('/handoff/api/config', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json', accept: 'application/json' },
+            body: JSON.stringify({ libraryDir }),
+          })
+          const payload = await response.json().catch(() => null)
+          if (!response.ok || payload?.ok !== true) {
+            throw new Error(payload?.error?.message ?? payload?.error ?? `HTTP ${response.status}`)
+          }
+          await load()
+          setConfigView(null)
+          setFlash(`已保存交接单目录，当前活跃 ${payload.activeCount ?? 0} 条。`)
+        } catch (error) {
+          setConfigView((current) =>
+            current ? { ...current, busy: false, error: String(error?.message ?? error) } : current,
+          )
+        }
+      }
+
       const isLibrary = state.mode === 'library'
       const leadText = isLibrary
         ? '本机交接单库：显示序号、名称、内容简述、最后更新时间等。点“编辑”修改内容，点“备份”查看/恢复旧版本，点“归档”移到下方归档区。'
-        : '当前没有配置真实交接单库，所以这里显示隔离的演示条目。配置 libraryDir 后，真实列表、编辑和备份恢复才会出现。'
+        : '当前还没有配置真实交接单库，所以这里显示隔离的演示条目。点右上角“配置目录”，填写已有交接单文件夹的完整路径，就会切换到真实列表。'
       const noticeText = isLibrary
         ? '保存会改对应交接单和 _index.md，并在写入前备份当前版本（每个条目最多留 3 份）。恢复旧版本前也会先备份当前版。超过 30 天未更新的交接单会在插件自动检查时归档；归档不会删除正文。不会改 AGENTS.md。也可以输入 /handoff 话题名 让当前模型更新。'
-        : '演示条目只用于预览；配置真实交接单目录后，真实列表、编辑和备份恢复才会出现。'
+        : '演示条目只用于预览。配置前先确认文件夹里有 _index.md（含“## 话题清单”）和话题 .md 文件；配置只写插件设置，不会搬动或修改你的交接单。'
 
       const updateEditorField = (field) => (event) => {
         const value = event.target.value
@@ -1186,6 +1262,113 @@ window.__ModuleLoader__.load({
           )
         : null
 
+      const configLocked = Boolean(configView?.config?.envOverride)
+      const configSourceLabel = (source) =>
+        source === 'environment'
+          ? '环境变量 DSH_HANDOFF_LIBRARY（会覆盖面板设置）'
+          : source === 'settings'
+            ? '插件设置 settings.json'
+            : '默认路径'
+      const configViewNode = configView
+        ? h(
+            'div',
+            { style: { ...styles.card, marginBottom: 18 }, 'data-handoff-config': true },
+            h(
+              'div',
+              { style: styles.sectionHead },
+              h('h2', { style: styles.sectionTitle }, '配置交接单目录'),
+              h(
+                'button',
+                { type: 'button', style: styles.button, disabled: configView.busy, onClick: closeConfig },
+                '关闭',
+              ),
+            ),
+            h(
+              'div',
+              { style: { ...styles.fieldHint, marginBottom: 10 } },
+              '填写本机已有交接单文件夹的完整路径，例如 D:/workzone for dsh/personal/交接单。文件夹里需要有 _index.md（里面包含“## 话题清单”分区）和话题 .md 文件。保存只会写插件设置，不会搬动、新建或修改你的交接单。',
+            ),
+            configView.error
+              ? h('div', { style: { ...styles.error, marginBottom: 8 }, role: 'alert' }, '配置失败：' + configView.error)
+              : null,
+            configView.status === 'loading'
+              ? h('div', { style: { color: 'var(--dsw-alias-label-secondary)', fontSize: 13 } }, '正在读取当前配置…')
+              : null,
+            configView.status === 'ready' && configView.config
+              ? h(
+                  React.Fragment,
+                  null,
+                  h(
+                    'div',
+                    { style: { ...styles.notice, marginBottom: 10 } },
+                    h('div', null, '当前读取的是：' + configSourceLabel(configView.config.source)),
+                    h('div', null, '当前路径：' + (configView.config.libraryDir || '未设置')),
+                    h(
+                      'div',
+                      null,
+                      configView.config.exists
+                        ? configView.config.hasIndex
+                          ? '目录存在，检测到 ' + configView.config.activeCount + ' 条活跃交接单。'
+                          : '目录存在，但里面没有可读的 _index.md。'
+                        : '当前路径不存在；可以在下面填写新路径。',
+                    ),
+                    configView.config.error ? h('div', null, '提示：' + configView.config.error) : null,
+                  ),
+                  configLocked
+                    ? h(
+                        'div',
+                        { style: { ...styles.error, marginBottom: 8 } },
+                        '当前设置了 DSH_HANDOFF_LIBRARY 环境变量，它会覆盖面板配置；要使用面板配置，请先移除该环境变量并重启 DSH。',
+                      )
+                    : null,
+                  h('label', { style: { ...styles.fieldHint, display: 'block', marginBottom: 4 } }, '交接单文件夹的完整路径'),
+                  h('input', {
+                    type: 'text',
+                    value: configView.libraryDir,
+                    disabled: configView.busy || configLocked,
+                    placeholder: '例如 D:/workzone for dsh/personal/交接单',
+                    spellCheck: false,
+                    style: { ...styles.toolInput, width: '100%', boxSizing: 'border-box', marginBottom: 10 },
+                    onChange: (event) =>
+                      setConfigView((current) =>
+                        current ? { ...current, libraryDir: event.target.value, error: null } : current,
+                      ),
+                    onKeyDown: (event) => {
+                      if (event.key === 'Enter') {
+                        event.preventDefault()
+                        void saveConfig()
+                      }
+                    },
+                  }),
+                  h(
+                    'div',
+                    { style: { ...styles.actions, marginBottom: 0 } },
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        style: styles.primaryButton,
+                        disabled: configView.busy || configLocked,
+                        onClick: () => void saveConfig(),
+                      },
+                      configView.busy ? '检查中…' : '保存并检查',
+                    ),
+                    h(
+                      'button',
+                      { type: 'button', style: styles.button, disabled: configView.busy, onClick: closeConfig },
+                      '取消',
+                    ),
+                  ),
+                  h(
+                    'div',
+                    { style: { ...styles.fieldHint, marginTop: 8 } },
+                    '保存前会验证路径存在、是文件夹、能读到 _index.md 和“话题清单”；验证不通过不会写入设置。切换前会把旧 settings.json 备份到 ~/.dsh/handoff/library-settings-backups/（最多 5 份）。',
+                  ),
+                )
+              : null,
+          )
+        : null
+
       const indexViewNode = indexView
         ? h(
             'div',
@@ -1316,6 +1499,7 @@ window.__ModuleLoader__.load({
                   if (event.kind === 'index-rebuild') {
                     details.push('新增 ' + (event.added ?? []).length + ' 行，移除 ' + (event.removed ?? []).length + ' 行')
                   }
+                  if (event.kind === 'config' && event.libraryDir) details.push('目录：' + event.libraryDir)
                   if (event.backup && event.kind === 'save') details.push('备份：' + event.backup)
                   return h(
                     'div',
@@ -1383,7 +1567,16 @@ window.__ModuleLoader__.load({
             'div',
             { style: styles.headerRow },
             h('h1', { style: styles.title }, '交接单'),
-            h('span', { style: styles.badge }, isLibrary ? '真实交接单 · 可编辑' : '早期预览'),
+            h('span', { style: styles.badge }, isLibrary ? '真实交接单 · 可编辑' : '演示模式 · 未配置'),
+            h(
+              'button',
+              {
+                type: 'button',
+                style: { ...styles.button, marginLeft: 'auto' },
+                onClick: () => void openConfig(),
+              },
+              '配置目录',
+            ),
           ),
           h(
             'p',
@@ -1409,6 +1602,7 @@ window.__ModuleLoader__.load({
               )
             : null,
           toolbarView,
+          configViewNode,
           indexViewNode,
           historyViewNode,
           editorView,

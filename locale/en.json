@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Handoff",
-    "description": "Early preview: a Handoff panel that can view, edit, back up, diff, restore and archive real handoffs with pre-save backups and conflict checks, plus search, tags, operation history and index validation; `/handoff <topic>` lets the current agent summarize and save a real handoff. Does not depend on AGENTS.md.",
+    "description": "Public beta: a Handoff panel with directory setup guidance that can view, edit, back up, diff, restore and archive real handoffs with pre-save backups and conflict checks, plus search, tags, operation history and index validation; `/handoff <topic>` lets the current agent summarize and save a real handoff. Does not depend on AGENTS.md.",
     "detail": "docs/DETAIL.md"
   }
 }

@@ -30,8 +30,10 @@ const LIBRARY_BACKUP_DIR = path.join(DATA_DIR, 'library-backups')
 const LIBRARY_BINDINGS_FILE = path.join(DATA_DIR, 'library-bindings.json')
 const LIBRARY_ARCHIVE_FILE = path.join(DATA_DIR, 'library-archive.json')
 const LIBRARY_INDEX_BACKUP_DIR = path.join(DATA_DIR, 'library-index-backups')
+const LIBRARY_SETTINGS_BACKUP_DIR = path.join(DATA_DIR, 'library-settings-backups')
 const MAX_LIBRARY_BACKUPS = 3
 const MAX_INDEX_BACKUPS = 10
+const MAX_SETTINGS_BACKUPS = 5
 const ARCHIVE_AFTER_MS = 30 * 24 * 60 * 60 * 1000
 
 export const inject = ['tools', 'commands']
@@ -145,16 +147,20 @@ async function saveItem(args, exec) {
   return result
 }
 
-async function getLibraryDir() {
+async function readLibraryDirConfig() {
   const fromEnvironment = process.env.DSH_HANDOFF_LIBRARY
   if (typeof fromEnvironment === 'string' && fromEnvironment.trim()) {
-    return path.resolve(fromEnvironment.trim())
+    return { libraryDir: path.resolve(fromEnvironment.trim()), source: 'environment', envOverride: true }
   }
   try {
     const settings = JSON.parse((await fs.readFile(SETTINGS_FILE, 'utf8')).replace(/^\uFEFF/, ''))
     if (typeof settings?.libraryDir === 'string' && settings.libraryDir.trim()) {
       const raw = settings.libraryDir.trim()
-      return path.isAbsolute(raw) ? raw : path.resolve(DATA_DIR, raw)
+      return {
+        libraryDir: path.isAbsolute(raw) ? raw : path.resolve(DATA_DIR, raw),
+        source: 'settings',
+        envOverride: false,
+      }
     }
   } catch (error) {
     if (error?.code !== 'ENOENT') {
@@ -165,7 +171,139 @@ async function getLibraryDir() {
       })
     }
   }
-  return DEFAULT_LIBRARY_DIR
+  return { libraryDir: DEFAULT_LIBRARY_DIR, source: 'default', envOverride: false }
+}
+
+async function getLibraryDir() {
+  return (await readLibraryDirConfig()).libraryDir
+}
+
+async function getLibraryConfig() {
+  const current = await readLibraryDirConfig()
+  let exists = false
+  let hasIndex = false
+  let activeCount = 0
+  let error = null
+  try {
+    const stat = await fs.stat(current.libraryDir)
+    exists = stat.isDirectory()
+    if (exists) {
+      const index = await readLibraryIndex(current.libraryDir)
+      if (index) {
+        hasIndex = true
+        activeCount = index.entries.length
+      }
+    }
+  } catch (cause) {
+    error = cause?.code === 'ENOENT' ? '当前目录不存在' : errorInfo(cause)
+  }
+  return {
+    libraryDir: current.libraryDir,
+    source: current.source,
+    envOverride: current.envOverride,
+    exists,
+    hasIndex,
+    activeCount,
+    error,
+    defaultLibraryDir: DEFAULT_LIBRARY_DIR,
+    settingsFile: SETTINGS_FILE,
+  }
+}
+
+async function pruneSettingsBackups() {
+  let names
+  try {
+    names = await fs.readdir(LIBRARY_SETTINGS_BACKUP_DIR)
+  } catch (error) {
+    if (error?.code === 'ENOENT') return
+    throw error
+  }
+  const backups = names.filter((name) => name.endsWith('-settings.json')).sort()
+  for (const name of backups.slice(0, Math.max(0, backups.length - MAX_SETTINGS_BACKUPS))) {
+    await fs.rm(path.join(LIBRARY_SETTINGS_BACKUP_DIR, name), { force: true }).catch(() => {})
+  }
+}
+
+async function saveLibraryConfig(libraryDir) {
+  if (process.env.DSH_HANDOFF_LIBRARY && process.env.DSH_HANDOFF_LIBRARY.trim()) {
+    throw Object.assign(
+      new Error('当前设置了 DSH_HANDOFF_LIBRARY 环境变量，它会覆盖面板配置；请先移除该环境变量再改'),
+      { statusCode: 409 },
+    )
+  }
+  let raw = String(libraryDir ?? '').trim()
+  if ((raw.startsWith('"') && raw.endsWith('"')) || (raw.startsWith("'") && raw.endsWith("'"))) {
+    raw = raw.slice(1, -1).trim()
+  }
+  if (!raw) throw Object.assign(new Error('请填写交接单目录的完整路径'), { statusCode: 400 })
+  if (!path.isAbsolute(raw)) {
+    throw Object.assign(new Error('请填写完整路径，例如 D:/workzone/交接单 或 /Users/you/交接单'), { statusCode: 400 })
+  }
+  const resolved = path.resolve(raw)
+  let stat
+  try {
+    stat = await fs.stat(resolved)
+  } catch (error) {
+    if (error?.code === 'ENOENT') throw Object.assign(new Error(`目录不存在：${resolved}`), { statusCode: 400 })
+    throw error
+  }
+  if (!stat.isDirectory()) throw Object.assign(new Error(`这不是一个文件夹：${resolved}`), { statusCode: 400 })
+  let index
+  try {
+    index = await readLibraryIndex(resolved)
+  } catch (error) {
+    throw Object.assign(new Error(`读取 _index.md 失败：${errorInfo(error)}`), { statusCode: 400 })
+  }
+  if (!index) {
+    throw Object.assign(new Error(`目录里没有 _index.md：${resolved}`), { statusCode: 400 })
+  }
+  if (!topicsSectionRange(index.lines)) {
+    throw Object.assign(new Error('这个 _index.md 里没有“## 话题清单”分区，看起来不是交接单目录'), { statusCode: 400 })
+  }
+
+  let previousSettings = null
+  try {
+    previousSettings = await fs.readFile(SETTINGS_FILE, 'utf8')
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error
+  }
+  const previousConfig = await readLibraryDirConfig()
+  let settingsBackup = null
+  if (previousSettings !== null) {
+    await fs.mkdir(LIBRARY_SETTINGS_BACKUP_DIR, { recursive: true })
+    settingsBackup =
+      formatLibraryTimestamp().replace(/[: ]/g, '-') + '-' + randomUUID().slice(0, 8) + '-settings.json'
+    await fs.writeFile(path.join(LIBRARY_SETTINGS_BACKUP_DIR, settingsBackup), previousSettings, 'utf8')
+    await pruneSettingsBackups()
+  }
+  let existingSettings = {}
+  if (previousSettings !== null) {
+    try {
+      const parsed = JSON.parse(previousSettings.replace(/^\uFEFF/, ''))
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) existingSettings = parsed
+    } catch {
+      existingSettings = {}
+    }
+  }
+  const nextSettings = { ...existingSettings, libraryDir: resolved.replace(/\\/g, '/') }
+  const nextText = JSON.stringify(nextSettings, null, 2) + '\n'
+  const tempFile = SETTINGS_FILE + '.handoff-tmp-' + process.pid + '-' + randomUUID()
+  await fs.mkdir(DATA_DIR, { recursive: true })
+  try {
+    await fs.writeFile(tempFile, nextText, 'utf8')
+    await fs.rename(tempFile, SETTINGS_FILE)
+  } finally {
+    await fs.rm(tempFile, { force: true }).catch(() => {})
+  }
+  await appendLog({
+    type: 'library-config-saved',
+    at: new Date().toISOString(),
+    libraryDir: nextSettings.libraryDir,
+    previousLibraryDir: previousConfig.libraryDir,
+    settingsBackup,
+  })
+  const config = await getLibraryConfig()
+  return { ok: true, ...config, settingsBackup }
 }
 
 function legacyTimestampToIso(value) {
@@ -188,12 +326,58 @@ function cleanLegacyText(value) {
     .trim()
 }
 
+function isSafeLibraryFileName(value) {
+  const name = String(value ?? '')
+  if (!name || name.length > 240 || name === '.' || name === '..' || name.toLowerCase() === '_index.md') return false
+  if (/[\\/\0\r\n]/.test(name)) return false
+  if (path.basename(name) !== name) return false
+  return name.toLowerCase().endsWith('.md')
+}
+
+function assertSafeInlineField(label, value, { rejectPipeSeparator = false } = {}) {
+  const text = String(value ?? '').trim()
+  if (/[\r\n]/.test(text)) {
+    throw Object.assign(new Error(`${label}不能包含换行`), { statusCode: 400 })
+  }
+  if (rejectPipeSeparator && text.includes(' | ')) {
+    throw Object.assign(new Error(`${label}不能包含“ | ”（会破坏索引行分段）`), { statusCode: 400 })
+  }
+  return text
+}
+
+function normalizeLibraryKeywords(value) {
+  const raw = Array.isArray(value) ? value : String(value ?? '').split(/[、,，\r\n]+/)
+  const tokens = []
+  for (const item of raw) {
+    for (const part of String(item ?? '').split(/[、,，\r\n]+/)) {
+      const token = part.replace(/\s+/g, ' ').trim()
+      if (!token) continue
+      if (token.length > 80) {
+        throw Object.assign(new Error('单个关键词不能超过 80 个字'), { statusCode: 400 })
+      }
+      if (token.includes('|')) {
+        throw Object.assign(new Error('关键词不能包含竖线“|”'), { statusCode: 400 })
+      }
+      tokens.push(token)
+    }
+  }
+  const unique = [...new Set(tokens)]
+  if (unique.length > 100) {
+    throw Object.assign(new Error('关键词最多 100 个'), { statusCode: 400 })
+  }
+  return unique
+}
+
 function readLegacyIndexRow(line) {
   const rowMatch = /^- `([^`]+)`\s*\|\s*(.*)$/.exec(line.trim())
   if (!rowMatch) return null
   const sourceFile = rowMatch[1]
+  if (!isSafeLibraryFileName(sourceFile)) return null
   const rest = rowMatch[2]
   const parts = rest.split(' | ')
+  // The regex already consumed the separator after the filename, so the
+  // remaining keyword/summary/todo/timestamp fields are four parts.
+  if (parts.length !== 4) return null
   const timestamp = /^\d{4}-\d{1,2}-\d{1,2}(?:[ T]\d{1,2}:\d{2})?$/.test(parts[parts.length - 1] ?? '')
     ? parts[parts.length - 1].trim()
     : null
@@ -372,6 +556,9 @@ async function listLibraryBackupSummaries(itemId) {
 }
 
 async function readLibraryBackupSnapshot(itemId, name) {
+  if (!isSafeLibraryFileName(itemId)) {
+    throw Object.assign(new Error('交接单文件名不合法'), { statusCode: 400 })
+  }
   const safeName = String(name ?? '')
   if (!safeName || path.basename(safeName) !== safeName || !safeName.endsWith('.json')) {
     throw Object.assign(new Error('备份文件名不合法'), { statusCode: 400 })
@@ -504,7 +691,9 @@ function archivedSummaryFromRecord(record) {
 
 async function listArchivedLibraryItems() {
   const archive = await loadLibraryArchiveFile()
-  return Object.values(archive.items)
+  return Object.entries(archive.items)
+    .filter(([id, record]) => isSafeLibraryFileName(id) && record && record.id === id)
+    .map(([, record]) => record)
     .map(archivedSummaryFromRecord)
     .sort((left, right) => String(right.archivedAt ?? '').localeCompare(String(left.archivedAt ?? '')))
 }
@@ -587,9 +776,15 @@ async function archiveLibraryItem(libraryDir, args) {
 async function restoreArchivedLibraryItem(libraryDir, args) {
   const id = String(args?.id ?? '').trim()
   if (!id) throw Object.assign(new Error('缺少交接单 id'), { statusCode: 400 })
+  if (!isSafeLibraryFileName(id)) throw Object.assign(new Error('归档条目的文件名不合法'), { statusCode: 400 })
   const archive = await loadLibraryArchiveFile()
   const record = archive.items[id]
   if (!record) throw Object.assign(new Error(`归档区里没有这份交接单：${id}`), { statusCode: 404 })
+  if (record.id !== id) throw Object.assign(new Error('归档记录的 id 不一致，拒绝恢复'), { statusCode: 400 })
+  const archivedRow = readLegacyIndexRow(String(record.indexLine ?? ''))
+  if (!archivedRow || archivedRow.sourceFile !== id) {
+    throw Object.assign(new Error('归档记录里的索引行不合法，拒绝恢复'), { statusCode: 400 })
+  }
   const oldArchiveText = await readLibraryArchiveText()
   const index = await readLibraryIndex(libraryDir)
   if (!index) throw Object.assign(new Error('交接单库不存在或缺少 _index.md'), { statusCode: 404 })
@@ -767,25 +962,20 @@ async function readLibraryItem(libraryDir, id) {
 
 async function saveLibraryItem(libraryDir, args, meta = {}) {
   const id = String(args?.id ?? '').trim()
-  const title = String(args?.title ?? '').trim()
-  const summary = String(args?.summary ?? '').trim()
+  const title = assertSafeInlineField('标题', args?.title)
+  const summary = assertSafeInlineField('内容简述', args?.summary, { rejectPipeSeparator: true })
   const content = String(args?.content ?? '').replace(/^\r?\n+/, '').trimEnd()
   const expectedRevision = String(args?.expectedRevision ?? '')
   let keywordsUpdate = null
   if (args && Object.prototype.hasOwnProperty.call(args, 'keywords')) {
-    const rawKeywords = Array.isArray(args.keywords) ? args.keywords : String(args.keywords ?? '').split(/[、,，]/)
-    keywordsUpdate = [
-      ...new Set(
-        rawKeywords
-          .map((keyword) => String(keyword ?? '').trim())
-          .filter(Boolean),
-      ),
-    ]
+    keywordsUpdate = normalizeLibraryKeywords(args.keywords)
   }
   if (!id) throw Object.assign(new Error('缺少交接单 id'), { statusCode: 400 })
   if (!title) throw Object.assign(new Error('标题不能为空'), { statusCode: 400 })
   if (!summary) throw Object.assign(new Error('内容简述不能为空'), { statusCode: 400 })
   if (!content.trim()) throw Object.assign(new Error('正文不能为空'), { statusCode: 400 })
+  if (title.length > 200) throw Object.assign(new Error('标题不能超过 200 个字'), { statusCode: 400 })
+  if (summary.length > 2000) throw Object.assign(new Error('内容简述不能超过 2000 个字'), { statusCode: 400 })
 
   const index = await readLibraryIndex(libraryDir)
   if (!index) throw Object.assign(new Error('交接单库不存在或缺少 _index.md'), { statusCode: 404 })
@@ -1128,7 +1318,7 @@ async function getBackupDiff(libraryDir, args) {
 async function listLibraryTopicFiles(libraryDir) {
   const entries = await fs.readdir(libraryDir, { withFileTypes: true })
   return entries
-    .filter((entry) => entry.isFile() && entry.name.toLowerCase().endsWith('.md') && entry.name !== '_index.md')
+    .filter((entry) => entry.isFile() && isSafeLibraryFileName(entry.name))
     .map((entry) => entry.name)
     .sort((left, right) => left.localeCompare(right, 'zh-CN'))
 }
@@ -1140,7 +1330,8 @@ function deriveSummaryFromBody(body) {
     .map((value) => value.trim())
     .find((value) => value && !value.startsWith('>') && !value.startsWith('#') && !value.startsWith('---'))
   const cleaned = cleanLegacyText(line ?? '')
-  return cleaned.length > 90 ? cleaned.slice(0, 88) + '…' : cleaned || '（新交接单：还没有简述）'
+  const safe = cleaned.replace(/\|/g, '｜')
+  return safe.length > 90 ? safe.slice(0, 88) + '…' : safe || '（新交接单：还没有简述）'
 }
 
 async function analyzeLibraryIndex(libraryDir) {
@@ -1156,7 +1347,11 @@ async function analyzeLibraryIndex(libraryDir) {
       error: errorInfo(error),
     })
   }
-  const archivedIds = new Set(Object.keys(archive.items))
+  const archivedIds = new Set(
+    Object.entries(archive.items)
+      .filter(([id, record]) => isSafeLibraryFileName(id) && record && record.id === id)
+      .map(([id]) => id),
+  )
   const files = await listLibraryTopicFiles(libraryDir)
   const fileSet = new Set(files)
   const activeFiles = files.filter((file) => !archivedIds.has(file))
@@ -1267,7 +1462,11 @@ async function rebuildLibraryIndex(libraryDir) {
       error: errorInfo(error),
     })
   }
-  const archivedIds = new Set(Object.keys(archive.items))
+  const archivedIds = new Set(
+    Object.entries(archive.items)
+      .filter(([id, record]) => isSafeLibraryFileName(id) && record && record.id === id)
+      .map(([id]) => id),
+  )
   const files = await listLibraryTopicFiles(libraryDir)
   const activeFiles = files.filter((file) => !archivedIds.has(file))
   const activeSet = new Set(activeFiles)
@@ -1304,9 +1503,18 @@ async function rebuildLibraryIndex(libraryDir) {
   }
   const range = topicsSectionRange(index.lines)
   if (!range) throw Object.assign(new Error('_index.md 里找不到“话题清单”分区'), { statusCode: 400 })
-  const newLines = [...index.lines.slice(0, range.start + 1), ...rows]
-  if (range.end < index.lines.length) newLines.push('')
-  newLines.push(...index.lines.slice(range.end))
+  const sectionLines = index.lines.slice(range.start + 1, range.end)
+  let leadingBlanks = 0
+  while (leadingBlanks < sectionLines.length && sectionLines[leadingBlanks].trim() === '') leadingBlanks += 1
+  let trailingStart = sectionLines.length
+  while (trailingStart > leadingBlanks && sectionLines[trailingStart - 1].trim() === '') trailingStart -= 1
+  const newLines = [
+    ...index.lines.slice(0, range.start + 1),
+    ...sectionLines.slice(0, leadingBlanks),
+    ...rows,
+    ...sectionLines.slice(trailingStart),
+    ...index.lines.slice(range.end),
+  ]
   if (newLines.join(index.eol) === index.indexText) {
     return { ok: true, changed: false, added: [], removed: [], activeCount: activeFiles.length, message: '索引已经和活跃文件一致' }
   }
@@ -1420,6 +1628,16 @@ function historyEntryFromLog(event) {
       action: '发起 /handoff 更新',
       itemId: event.target ?? null,
       lastSessionTitle: event.sessionTitle ?? null,
+    }
+  }
+  if (event.type === 'library-config-saved') {
+    return {
+      at,
+      kind: 'config',
+      action: '切换交接单目录',
+      itemId: null,
+      libraryDir: event.libraryDir ?? null,
+      previousLibraryDir: event.previousLibraryDir ?? null,
     }
   }
   return null
@@ -1623,6 +1841,25 @@ async function handleHandoffApi(req, res) {
   }
   if (req.method === 'GET' && pathname === '/handoff/api/health') {
     sendJson(res, 200, { ok: true, preview: true })
+    return
+  }
+  if (req.method === 'GET' && pathname === '/handoff/api/config') {
+    try {
+      const config = await getLibraryConfig()
+      sendJson(res, 200, { ok: true, config })
+    } catch (error) {
+      sendJson(res, Number(error?.statusCode) || 500, { ok: false, error: errorInfo(error) })
+    }
+    return
+  }
+  if (req.method === 'POST' && pathname === '/handoff/api/config') {
+    try {
+      const payload = await readJsonRequest(req)
+      const result = await saveLibraryConfig(payload?.libraryDir)
+      sendJson(res, 200, result)
+    } catch (error) {
+      sendJson(res, Number(error?.statusCode) || 500, { ok: false, error: errorInfo(error) })
+    }
     return
   }
   if (req.method === 'GET' && pathname === '/handoff/api/item') {
@@ -1986,4 +2223,36 @@ export function apply(ctx) {
       }),
     )
   }
+}
+
+// Internal surface for the repository test suite. DSH never calls this export.
+export const __test = {
+  archiveLibraryItem,
+  archiveStaleLibraryItems,
+  buildLibraryHandoffPrompt,
+  commandDefinition,
+  composeLibraryBody,
+  findExplicitLibraryTarget,
+  getBackupDiff,
+  getLibraryConfig,
+  getLibraryDir,
+  isSafeLibraryFileName,
+  libraryRevision,
+  listArchivedLibraryItems,
+  listLibraryBackupSummaries,
+  listLibraryHistory,
+  loadLibraryBindings,
+  normalizeLibraryKeywords,
+  readLibraryBackupSnapshot,
+  readLibraryDirConfig,
+  readLibraryIndex,
+  readLibraryItem,
+  rebuildLibraryIndex,
+  restoreArchivedLibraryItem,
+  restoreLibraryBackup,
+  saveLibraryConfig,
+  saveLibraryItem,
+  searchLibrary,
+  splitTitleFromBody,
+  analyzeLibraryIndex,
 }

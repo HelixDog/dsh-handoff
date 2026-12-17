@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Handoff",
-    "description": "Public beta: a Handoff panel with native folder picker setup guidance that can view, edit, back up, diff, restore and archive real handoffs with pre-save backups and conflict checks, plus search, tags, operation history and index validation; a plugin-owned prompt for on-demand handoff reading at conversation start; a first-open token-cost notice for `/handoff`; `/handoff <topic>` lets the current agent summarize and save a real handoff. Does not depend on AGENTS.md.",
+    "description": "Public beta: a Handoff panel with native folder picker setup guidance that can view, edit, back up, diff, restore and archive real handoffs with pre-save backups and conflict checks, plus live cross-window/external-edit sync with a conflict notice and load-latest action; search, tags, operation history and index validation; a plugin-owned prompt for on-demand handoff reading at conversation start; a first-open token-cost notice for `/handoff`; `/handoff <topic>` lets the current agent summarize and save a real handoff. Does not depend on AGENTS.md.",
     "detail": "docs/DETAIL.md"
   }
 }

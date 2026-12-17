@@ -275,7 +275,11 @@ window.__ModuleLoader__.load({
       const [configEditing, setConfigEditing] = useState(false)
       const [showTokenNotice, setShowTokenNotice] = useState(() => !tokenNoticeDismissed())
       const [tokenNoticeDontShow, setTokenNoticeDontShow] = useState(false)
+      const [syncMode, setSyncMode] = useState('polling')
+      const [editorCheckTick, setEditorCheckTick] = useState(0)
       const pageRef = React.useRef(null)
+      const editorRef = React.useRef(null)
+      editorRef.current = editor
 
       const load = useCallback(async () => {
         try {
@@ -310,6 +314,120 @@ window.__ModuleLoader__.load({
         const timer = setInterval(() => void load(), 10000)
         return () => clearInterval(timer)
       }, [load])
+
+      // 实时同步：Host 监听文件变化，这里用长轮询等待“变了”的通知。
+      useEffect(() => {
+        let stopped = false
+        let controller = null
+        let retryTimer = null
+        let since = null
+        const sleep = (ms) =>
+          new Promise((resolve) => {
+            retryTimer = setTimeout(resolve, ms)
+          })
+        const loop = async () => {
+          while (!stopped) {
+            controller = new AbortController()
+            try {
+              const url =
+                since === null
+                  ? '/handoff/api/watch'
+                  : '/handoff/api/watch?since=' + encodeURIComponent(String(since))
+              const response = await fetch(url, {
+                method: 'GET',
+                credentials: 'same-origin',
+                headers: { accept: 'application/json' },
+                signal: controller.signal,
+              })
+              if (stopped) return
+              if (response.status === 404 || response.status === 405) {
+                // 旧版 Host 没有 /watch：继续沿用 10 秒轮询。
+                setSyncMode('polling')
+                return
+              }
+              const payload = await response.json().catch(() => null)
+              if (stopped) return
+              if (!response.ok || payload?.ok !== true) throw new Error('HTTP ' + response.status)
+              setSyncMode('live')
+              if (typeof payload.version === 'number') {
+                if (payload.changed === true && since !== null) {
+                  await load()
+                  if (stopped) return
+                  setEditorCheckTick((value) => value + 1)
+                }
+                since = payload.version
+              }
+            } catch {
+              if (stopped) return
+              await sleep(2000)
+              if (stopped) return
+            }
+          }
+        }
+        void loop()
+        return () => {
+          stopped = true
+          if (retryTimer) clearTimeout(retryTimer)
+          if (controller) controller.abort()
+        }
+      }, [load])
+
+      // 从别的窗口切回来 / 窗口重获焦点时，立即重读一次并检查正在编辑的版本。
+      useEffect(() => {
+        const refresh = () => {
+          void load()
+          setEditorCheckTick((value) => value + 1)
+        }
+        window.addEventListener('focus', refresh)
+        const onVisibility = () => {
+          if (document.visibilityState === 'visible') refresh()
+        }
+        document.addEventListener('visibilitychange', onVisibility)
+        return () => {
+          window.removeEventListener('focus', refresh)
+          document.removeEventListener('visibilitychange', onVisibility)
+        }
+      }, [load])
+
+      // 正在编辑的这份被其他窗口或外部程序改过时只提示，绝不悄悄用旧版本保存覆盖。
+      useEffect(() => {
+        if (editorCheckTick === 0) return undefined
+        const current = editorRef.current
+        if (!current || current.status !== 'ready' || !current.expectedRevision) return undefined
+        let cancelled = false
+        void (async () => {
+          try {
+            const response = await fetch('/handoff/api/item?id=' + encodeURIComponent(current.id), {
+              method: 'GET',
+              credentials: 'same-origin',
+              headers: { accept: 'application/json' },
+            })
+            const payload = await response.json().catch(() => null)
+            if (cancelled || !response.ok || payload?.ok !== true) return
+            const latest = payload.item
+            if (!latest || latest.revision === current.expectedRevision) return
+            setEditor((value) => {
+              if (!value || value.id !== latest.id || value.expectedRevision !== current.expectedRevision) return value
+              if (value.externalChange?.revision === latest.revision) return value
+              return {
+                ...value,
+                externalChange: {
+                  revision: latest.revision,
+                  title: latest.title || '',
+                  summary: latest.summary || '',
+                  content: latest.content || '',
+                  keywords: Array.isArray(latest.keywords) ? latest.keywords.join('、') : '',
+                },
+              }
+            })
+          } catch {
+            // 网络短暂不可用时静默忽略；下一次文件变化/刷新会再检查。
+          }
+        })()
+        return () => {
+          cancelled = true
+        }
+      }, [editorCheckTick])
 
       useEffect(() => {
         if ((editor || backupView || indexView || historyView || configView) && pageRef.current) {
@@ -369,6 +487,30 @@ window.__ModuleLoader__.load({
       }
 
       const closeEditor = () => setEditor(null)
+
+      const loadExternalEditor = () => {
+        if (!editor || !editor.externalChange) return
+        if (!window.confirm('载入最新版本会丢掉你在这边还没保存的修改。确定要载入吗？')) return
+        const external = editor.externalChange
+        setEditor((current) =>
+          current &&
+          current.id === editor.id &&
+          current.externalChange &&
+          current.externalChange.revision === external.revision
+            ? {
+                ...current,
+                title: external.title,
+                summary: external.summary,
+                content: external.content,
+                keywords: external.keywords,
+                expectedRevision: external.revision,
+                externalChange: null,
+                error: null,
+              }
+            : current,
+        )
+        setFlash('已载入其他窗口保存的最新版本。')
+      }
 
       const saveEditor = async () => {
         if (!editor || editor.status === 'saving') return
@@ -841,7 +983,7 @@ window.__ModuleLoader__.load({
         ? '本机交接单库：显示序号、名称、内容简述、最后更新时间等。点“编辑”修改内容，点“备份”查看/恢复旧版本，点“归档”移到下方归档区。'
         : '当前还没有配置真实交接单库，所以这里显示隔离的演示条目。点右上角“配置目录”，填写已有交接单文件夹的完整路径，就会切换到真实列表。'
       const noticeText = isLibrary
-        ? '保存会改对应交接单和 _index.md，并在写入前备份当前版本（每个条目最多留 3 份）。恢复旧版本前也会先备份当前版。超过 30 天未更新的交接单会在插件自动检查时归档；归档不会删除正文。不会改 AGENTS.md。也可以输入 /handoff 话题名 让当前模型更新。'
+        ? '保存会改对应交接单和 _index.md，并在写入前备份当前版本（每个条目最多留 3 份）。恢复旧版本前也会先备份当前版。超过 30 天未更新的交接单会在插件自动检查时归档；归档不会删除正文。不会改 AGENTS.md。也可以输入 /handoff 话题名 让当前模型更新。其他窗口或外部程序改了文件，面板会自动同步；正在编辑的那份被别人改过时会提示先载入最新版本。'
         : '演示条目只用于预览。配置前先确认文件夹里有 _index.md（含“## 话题清单”）和话题 .md 文件；配置只写插件设置，不会搬动或修改你的交接单。'
 
       const updateEditorField = (field) => (event) => {
@@ -888,6 +1030,40 @@ window.__ModuleLoader__.load({
                   null,
                   editor.error
                     ? h('div', { style: { ...styles.error, marginBottom: 12 }, role: 'alert' }, '保存失败：' + editor.error)
+                    : null,
+                  editor.externalChange
+                    ? h(
+                        'div',
+                        {
+                          style: { ...styles.notice, marginBottom: 12, borderColor: 'var(--dsw-alias-brand-primary)' },
+                          role: 'status',
+                          'data-handoff-external-change': true,
+                        },
+                        h(
+                          'div',
+                          { style: { fontWeight: 600, marginBottom: 4 } },
+                          '这份交接单在你编辑期间被其他窗口或外部程序改过了。',
+                        ),
+                        h(
+                          'div',
+                          null,
+                          '你这里看到的是旧版本；直接保存会被拒绝，不会覆盖对方的内容。要使用最新版本，点下面的按钮（会丢掉你这边还没保存的修改）。想保留自己的修改，请先复制到别处。',
+                        ),
+                        h(
+                          'div',
+                          { style: styles.actions },
+                          h(
+                            'button',
+                            {
+                              type: 'button',
+                              style: styles.primaryButton,
+                              disabled: editor.status === 'saving',
+                              onClick: loadExternalEditor,
+                            },
+                            '载入最新版本',
+                          ),
+                        ),
+                      )
                     : null,
                   h(
                     'label',
@@ -1820,6 +1996,14 @@ window.__ModuleLoader__.load({
             'div',
             { style: styles.sectionHead },
             h('h2', { style: styles.sectionTitle }, isLibrary ? '本机交接单' : '隔离测试条目'),
+            h(
+              'span',
+              {
+                style: { ...styles.fieldHint, marginLeft: 'auto' },
+                'data-handoff-sync': syncMode,
+              },
+              syncMode === 'live' ? '实时同步中' : '每 10 秒自动刷新',
+            ),
             h(
               'button',
               {

@@ -1,4 +1,4 @@
-import { promises as fs, readFileSync, statSync } from 'node:fs'
+import { promises as fs, readFileSync, statSync, watch as fsWatch } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
@@ -1774,6 +1774,145 @@ async function searchLibrary(libraryDir, query) {
   return { ok: true, query: originalQuery, total: hits.length, hits }
 }
 
+// 跨窗口/外部编辑同步：监听当前交接单目录和插件数据目录，通过 /handoff/api/watch 长轮询唤醒面板。
+// 用普通的 JSON 长轮询而不是 WebSocket/SSE：复用现有的登录态、同源校验和 HTTP 处理。
+let libraryChangeHub = null
+
+function createLibraryChangeHub() {
+  let version = 0
+  let watchers = []
+  let desiredDirs = []
+  let pendingTimer = null
+  let waiters = new Set()
+  let closed = false
+
+  function publish() {
+    if (closed) return
+    version += 1
+    const pending = [...waiters]
+    waiters.clear()
+    for (const wake of pending) wake({ changed: true, version })
+  }
+
+  function schedulePublish() {
+    if (closed || pendingTimer) return
+    pendingTimer = setTimeout(() => {
+      pendingTimer = null
+      publish()
+    }, 150)
+    if (typeof pendingTimer.unref === 'function') pendingTimer.unref()
+  }
+
+  function closeWatchers() {
+    for (const watcher of watchers) {
+      try {
+        watcher.close()
+      } catch {}
+    }
+    watchers = []
+  }
+
+  function ensureWatched(directories) {
+    if (closed) return
+    const wanted = []
+    for (const raw of directories) {
+      if (typeof raw !== 'string' || !raw.trim()) continue
+      const dir = path.resolve(raw)
+      if (!wanted.includes(dir)) wanted.push(dir)
+    }
+    if (wanted.length === desiredDirs.length && wanted.every((dir, index) => dir === desiredDirs[index])) return
+    closeWatchers()
+    desiredDirs = wanted
+    let incomplete = false
+    for (const dir of wanted) {
+      const isDataDir = dir === path.resolve(DATA_DIR)
+      try {
+        const watcher = fsWatch(dir, { persistent: false }, (_eventType, filename) => {
+          if (closed) return
+          if (filename !== null && filename !== undefined) {
+            const name = String(filename)
+            if (isDataDir) {
+              if (!['settings.json', 'library-archive.json', 'library-state.json'].includes(name)) return
+            } else if (!name.toLowerCase().endsWith('.md')) {
+              return
+            }
+          }
+          schedulePublish()
+        })
+        watcher.on('error', () => {
+          const index = watchers.indexOf(watcher)
+          if (index >= 0) watchers.splice(index, 1)
+          try {
+            watcher.close()
+          } catch {}
+          // 下次 /watch 请求会重新尝试挂监听。
+          desiredDirs = []
+          schedulePublish()
+        })
+        watchers.push(watcher)
+      } catch {
+        // 目录缺失或没有权限：不影响面板使用；下一次 /watch 请求会再次尝试挂监听。
+        incomplete = true
+      }
+    }
+    if (incomplete) desiredDirs = []
+  }
+
+  function waitForChange(since, options = {}) {
+    const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 25000
+    const signal = options.signal
+    if (version !== since) return Promise.resolve({ changed: true, version })
+    return new Promise((resolve) => {
+      let timer = null
+      const finish = (result) => {
+        if (timer) clearTimeout(timer)
+        waiters.delete(onChange)
+        if (signal) signal.removeEventListener('abort', onAbort)
+        resolve(result)
+      }
+      const onChange = (result) => finish(result)
+      const onAbort = () => finish({ changed: false, version })
+      waiters.add(onChange)
+      if (signal) {
+        if (signal.aborted) {
+          onAbort()
+          return
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
+      }
+      timer = setTimeout(() => finish({ changed: false, version }), timeoutMs)
+      if (typeof timer.unref === 'function') timer.unref()
+    })
+  }
+
+  return {
+    ensureWatched,
+    waitForChange,
+    get version() {
+      return version
+    },
+    close() {
+      closed = true
+      if (pendingTimer) clearTimeout(pendingTimer)
+      pendingTimer = null
+      closeWatchers()
+      desiredDirs = []
+      for (const wake of [...waiters]) wake({ changed: false, version })
+      waiters.clear()
+    },
+  }
+}
+
+function getLibraryChangeHub() {
+  if (!libraryChangeHub) libraryChangeHub = createLibraryChangeHub()
+  return libraryChangeHub
+}
+
+function resetLibraryChangeHub() {
+  if (libraryChangeHub) libraryChangeHub.close()
+  libraryChangeHub = null
+}
+
 function sendJson(res, status, payload) {
   if (res.writableEnded) return
   res.statusCode = status
@@ -1879,6 +2018,34 @@ async function handleHandoffApi(req, res) {
   }
   if (req.method === 'GET' && pathname === '/handoff/api/health') {
     sendJson(res, 200, { ok: true, preview: true })
+    return
+  }
+  if (req.method === 'GET' && pathname === '/handoff/api/watch') {
+    const hub = getLibraryChangeHub()
+    const abort = new AbortController()
+    const onClose = () => abort.abort()
+    res.once('close', onClose)
+    try {
+      let libraryDir = null
+      try {
+        libraryDir = await getLibraryDir()
+      } catch {}
+      hub.ensureWatched([libraryDir, DATA_DIR].filter(Boolean))
+      const sinceText = requestUrl.searchParams.get('since')
+      const since = sinceText === null ? null : Number(sinceText)
+      if (since === null || !Number.isFinite(since)) {
+        sendJson(res, 200, { ok: true, version: hub.version, changed: false })
+      } else {
+        const result = await hub.waitForChange(since, { timeoutMs: 25000, signal: abort.signal })
+        if (!res.writableEnded && !abort.signal.aborted) {
+          sendJson(res, 200, { ok: true, version: result.version, changed: result.changed })
+        }
+      }
+    } catch (error) {
+      if (!res.writableEnded) sendJson(res, 500, { ok: false, error: errorInfo(error) })
+    } finally {
+      res.off('close', onClose)
+    }
     return
   }
   if (req.method === 'GET' && pathname === '/handoff/api/config') {
@@ -2231,6 +2398,9 @@ const commandDefinition = {
 
 export function apply(ctx) {
   activeContext = ctx
+  ctx.effect(() => () => {
+    resetLibraryChangeHub()
+  })
   ctx.effect(() => ctx.tools.register(readTool))
   ctx.effect(() => ctx.tools.register(saveTool))
   ctx.effect(() => ctx.tools.register(libraryReadTool))
@@ -2280,10 +2450,13 @@ export const __test = {
   buildLibraryHandoffPrompt,
   commandDefinition,
   composeLibraryBody,
+  createLibraryChangeHub,
   findExplicitLibraryTarget,
   getBackupDiff,
   getLibraryConfig,
   getLibraryDir,
+  getLibraryChangeHub,
+  handleHandoffApi,
   isSafeLibraryFileName,
   libraryRevision,
   listArchivedLibraryItems,
@@ -2296,6 +2469,7 @@ export const __test = {
   readLibraryDirConfig,
   readLibraryIndex,
   readLibraryItem,
+  resetLibraryChangeHub,
   rebuildLibraryIndex,
   restoreArchivedLibraryItem,
   restoreLibraryBackup,

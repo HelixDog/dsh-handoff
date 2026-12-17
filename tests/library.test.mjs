@@ -495,6 +495,60 @@ test('开头按需阅读规则由插件系统提示提供，并使用当前配�
   assert.equal(api.buildLibraryReadingPrompt(path.join(root, 'missing-library')), '')
 })
 
+test('跨窗口同步：文件监听中心在内容变化时唤醒等待者', async () => {
+  const hub = api.createLibraryChangeHub()
+  const lib = await makeLibrary('watch-hub')
+  try {
+    hub.ensureWatched([lib])
+    const since = hub.version
+    const pending = hub.waitForChange(since, { timeoutMs: 4000 })
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    await writeFile(path.join(lib, 'alpha.md'), '# Alpha 标题\n\n被外部改了一下。\n', 'utf8')
+    const result = await pending
+    assert.equal(result.changed, true)
+    assert.ok(result.version > since)
+    const stale = await hub.waitForChange(since, { timeoutMs: 100 })
+    assert.equal(stale.changed, true)
+    const timedOut = await hub.waitForChange(hub.version, { timeoutMs: 120 })
+    assert.equal(timedOut.changed, false)
+  } finally {
+    hub.close()
+  }
+})
+
+test('跨窗口同步：/handoff/api/watch 长轮询在文件改动后返回 changed', async () => {
+  const lib = await makeLibrary('watch-route')
+  process.env.DSH_HANDOFF_LIBRARY = lib
+  const { createServer } = await import('node:http')
+  const server = createServer((req, res) => {
+    void api.handleHandoffApi(req, res)
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const base = 'http://127.0.0.1:' + server.address().port
+  const abort = new AbortController()
+  try {
+    const initial = await fetch(base + '/handoff/api/watch').then((response) => response.json())
+    assert.equal(initial.ok, true)
+    assert.equal(initial.changed, false)
+    assert.equal(typeof initial.version, 'number')
+
+    const pending = fetch(base + '/handoff/api/watch?since=' + initial.version, {
+      signal: abort.signal,
+    }).then((response) => response.json())
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    await writeFile(path.join(lib, 'alpha.md'), '# Alpha 标题\n\n从另一个窗口改的。\n', 'utf8')
+    const result = await pending
+    assert.equal(result.ok, true)
+    assert.equal(result.changed, true)
+    assert.ok(result.version > initial.version)
+  } finally {
+    abort.abort()
+    api.resetLibraryChangeHub()
+    server.closeAllConnections?.()
+    await new Promise((resolve) => server.close(resolve))
+  }
+})
+
 function scriptedResolved(value) {
   // saveLibraryConfig stores the normalized path with forward slashes.
   return path.resolve(value).replace(/\\/g, '/')

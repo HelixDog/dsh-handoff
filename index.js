@@ -1,4 +1,4 @@
-import { promises as fs } from 'node:fs'
+import { promises as fs, readFileSync, statSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
@@ -36,7 +36,7 @@ const MAX_INDEX_BACKUPS = 10
 const MAX_SETTINGS_BACKUPS = 5
 const ARCHIVE_AFTER_MS = 30 * 24 * 60 * 60 * 1000
 
-export const inject = ['tools', 'commands']
+export const inject = ['tools', 'commands', 'systemPrompt']
 
 let activeContext = null
 
@@ -176,6 +176,44 @@ async function readLibraryDirConfig() {
 
 async function getLibraryDir() {
   return (await readLibraryDirConfig()).libraryDir
+}
+
+// The system-prompt section is evaluated synchronously at step assembly, so the
+// reading guide resolves the same configuration with synchronous reads.
+function readLibraryDirForPrompt() {
+  const fromEnvironment = process.env.DSH_HANDOFF_LIBRARY
+  if (typeof fromEnvironment === 'string' && fromEnvironment.trim()) {
+    return path.resolve(fromEnvironment.trim())
+  }
+  try {
+    const settings = JSON.parse(readFileSync(SETTINGS_FILE, 'utf8').replace(/^\uFEFF/, ''))
+    if (typeof settings?.libraryDir === 'string' && settings.libraryDir.trim()) {
+      const raw = settings.libraryDir.trim()
+      return path.isAbsolute(raw) ? raw : path.resolve(DATA_DIR, raw)
+    }
+  } catch {
+    // An unreadable or absent settings file means there is no configured library.
+  }
+  return DEFAULT_LIBRARY_DIR
+}
+
+function buildLibraryReadingPrompt(libraryDir) {
+  if (!libraryDir) return ''
+  const indexFile = path.join(libraryDir, '_index.md')
+  try {
+    if (!statSync(indexFile).isFile()) return ''
+  } catch {
+    return ''
+  }
+  return [
+    '## 交接单：开头按需阅读（dsh-handoff 插件）',
+    `- 用户的第一句话提到已有长期话题，或说「继续」「上次」「交接单」时：先用 read 工具读总目录 \`${indexFile}\`，再按目录只读对应的话题文件，其它话题不读；对不上号就先问用户是哪个话题。`,
+    '- 明显是新问题或随口闲聊就不读，不确定是不是旧话题时先读目录确认。',
+  ].join('\n')
+}
+
+function libraryReadingPromptText() {
+  return buildLibraryReadingPrompt(readLibraryDirForPrompt())
 }
 
 async function getLibraryConfig() {
@@ -2198,6 +2236,15 @@ export function apply(ctx) {
   ctx.effect(() => ctx.tools.register(libraryReadTool))
   ctx.effect(() => ctx.tools.register(librarySaveTool))
   ctx.effect(() => ctx.commands.register(commandDefinition))
+  ctx.effect(() =>
+    ctx.systemPrompt.section({
+      name: 'dsh-handoff:library-reading-guide',
+      order: ctx.systemPrompt.getSectionOrder('DELIVERABLE_FILE_REFERENCES') - 1,
+      interpolate: false,
+      text: libraryReadingPromptText,
+      retirement: '交接单插件已停用；此前由它提供的交接单开头按需阅读规则不再适用。',
+    }),
+  )
   ctx.effect(() => {
     const initial = setTimeout(() => void runAutoArchiveSweep(), 1500)
     const timer = setInterval(() => void runAutoArchiveSweep(), 60 * 60 * 1000)
@@ -2229,6 +2276,7 @@ export function apply(ctx) {
 export const __test = {
   archiveLibraryItem,
   archiveStaleLibraryItems,
+  buildLibraryReadingPrompt,
   buildLibraryHandoffPrompt,
   commandDefinition,
   composeLibraryBody,
@@ -2241,6 +2289,7 @@ export const __test = {
   listArchivedLibraryItems,
   listLibraryBackupSummaries,
   listLibraryHistory,
+  libraryReadingPromptText,
   loadLibraryBindings,
   normalizeLibraryKeywords,
   readLibraryBackupSnapshot,

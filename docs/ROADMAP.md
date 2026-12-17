@@ -2,12 +2,13 @@
 
 This is the public roadmap for `dsh-handoff`. It describes direction, not a delivery promise.
 
-## Current preview (`0.1.0-beta.3`)
+## Current preview (`0.1.0-beta.4`)
 
 Working and verified on Windows with DSH `0.3.0-rc.2`:
 
 - Native left-navigation entry “交接单” and a main panel; an isolated demo item is used only when no real library is configured.
 - Panel configuration guide: choose an existing handoff directory, validate it (`_index.md` + `## 话题清单`), save `settings.json`, and back up the previous settings.
+- Plugin-owned system-prompt guidance for on-demand handoff reading at conversation start: tells the model to read the configured `_index.md` and then only the matching topic file; no personal `AGENTS.md` rule is needed. The plugin does not read or inject handoff bodies itself for this guide.
 - Real item list, editor (title, summary, keywords, body), revision checks, pre-save backups, backup preview/restore/undo and backup diff.
 - 30-day auto-archive, manual archive, archived section, and restore with a fresh grace period.
 - Full-text search (active bodies + archived metadata), tag filtering, collapsible global and per-card tag rows, and operation history.
@@ -29,7 +30,7 @@ Working and verified on Windows with DSH `0.3.0-rc.2`:
 
 ## Later
 
-- Native prompt handling without `AGENTS.md` (e.g. `收工` reminders through plugin-owned prompt mechanics).
+- Remaining native prompt handling without `AGENTS.md` (e.g. `收工` update reminders through plugin-owned prompt mechanics).
 - Export/import and batch actions for handoffs.
 - npm packaging and broader DSH version/OS support.
 

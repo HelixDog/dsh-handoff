@@ -13,7 +13,8 @@ const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-handoff-test-'))
 const dataDir = path.join(root, 'data')
 process.env.DSH_HANDOFF_DATA_DIR = dataDir
 delete process.env.DSH_HANDOFF_LIBRARY
-const { __test: api } = await import(pathToFileURL(path.join(repoDir, 'index.js')).href)
+const mod = await import(pathToFileURL(path.join(repoDir, 'index.js')).href)
+const { __test: api } = mod
 
 const row = (file, options = {}) => {
   const keywords = options.keywords ?? '标签'
@@ -434,6 +435,64 @@ test('/handoff 中间层：目标匹配、会话绑定与 UserMessage role', asy
 
   const unknown = await api.commandDefinition.handler({ agent: { id: 'other-session', followup: async () => {} }, rawInput: '不存在的话题' })
   assert.equal(unknown.kind, 'error')
+})
+
+test('开头按需阅读规则由插件系统提示提供，并使用当前配置的交接单目录', async () => {
+  const lib = await makeLibrary('reading-prompt')
+  process.env.DSH_HANDOFF_LIBRARY = lib
+  const expectedIndex = path.join(lib, '_index.md')
+  const prompt = api.libraryReadingPromptText()
+  assert.match(prompt, /dsh-handoff 插件/)
+  assert.match(prompt, /第一句话/)
+  assert.match(prompt, /「继续」「上次」「交接单」/)
+  assert.match(prompt, /先用 read 工具读总目录/)
+  assert.match(prompt, /其它话题不读/)
+  assert.match(prompt, /对不上号就先问/)
+  assert.match(prompt, /明显是新问题或随口闲聊就不读/)
+  assert.ok(prompt.includes(expectedIndex))
+
+  delete process.env.DSH_HANDOFF_LIBRARY
+  await writeFile(path.join(dataDir, 'settings.json'), JSON.stringify({ libraryDir: lib }), 'utf8')
+  assert.ok(api.libraryReadingPromptText().includes(expectedIndex))
+
+  const sections = []
+  const disposers = []
+  const fakeSystemPrompt = {
+    section(definition) {
+      sections.push(definition)
+      return () => {}
+    },
+    getSectionOrder(name) {
+      assert.equal(name, 'DELIVERABLE_FILE_REFERENCES')
+      return 9000
+    },
+  }
+  const fakeCtx = {
+    systemPrompt: fakeSystemPrompt,
+    effect(fn) {
+      const dispose = fn()
+      if (typeof dispose === 'function') disposers.push(dispose)
+      return dispose
+    },
+    get(name) {
+      return name === 'systemPrompt' ? fakeSystemPrompt : undefined
+    },
+    tools: { register: () => () => {} },
+    commands: { register: () => () => {} },
+  }
+  mod.apply(fakeCtx)
+  try {
+    assert.equal(sections.length, 1)
+    assert.equal(sections[0].name, 'dsh-handoff:library-reading-guide')
+    assert.equal(sections[0].order, 8999)
+    assert.equal(sections[0].interpolate, false)
+    assert.equal(typeof sections[0].retirement, 'string')
+    assert.ok(sections[0].text().includes(expectedIndex))
+  } finally {
+    for (const dispose of disposers) dispose()
+  }
+
+  assert.equal(api.buildLibraryReadingPrompt(path.join(root, 'missing-library')), '')
 })
 
 function scriptedResolved(value) {

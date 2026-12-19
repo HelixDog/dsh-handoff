@@ -2423,10 +2423,14 @@ export function apply(ctx) {
       clearInterval(timer)
     }
   })
-  const webServer = ctx.get('webServer')
-  if (webServer) {
-    ctx.effect(() =>
-      webServer.register({
+  // webServer 是可选服务，而且可能在本插件 apply 之后才变成 ACTIVE。
+  // 不能只同步读一次 ctx.get('webServer')：DSH 0.3.0-rc.4 启动时这里读到
+  // undefined，/handoff/api 就没有注册（面板显示“读取失败：HTTP 404”）。
+  // ctx.inject 会等 webServer 就绪后再执行回调；它创建的子 fiber 在服务重启
+  // 时自动卸载/重挂，所以路由会跟着重新注册，父插件卸载时也会一起撤下。
+  ctx.inject(['webServer'], (webCtx) => {
+    webCtx.effect(() =>
+      webCtx.webServer.register({
         kind: 'prefix',
         path: '/handoff/api',
         auth: 'required',
@@ -2439,7 +2443,7 @@ export function apply(ctx) {
         },
       }),
     )
-  }
+  })
 }
 
 // Internal surface for the repository test suite. DSH never calls this export.

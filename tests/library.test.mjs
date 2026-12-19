@@ -457,6 +457,7 @@ test('开头按需阅读规则由插件系统提示提供，并使用当前配�
 
   const sections = []
   const disposers = []
+  const injected = []
   const fakeSystemPrompt = {
     section(definition) {
       sections.push(definition)
@@ -477,6 +478,9 @@ test('开头按需阅读规则由插件系统提示提供，并使用当前配�
     get(name) {
       return name === 'systemPrompt' ? fakeSystemPrompt : undefined
     },
+    inject(deps, callback) {
+      injected.push({ deps, callback })
+    },
     tools: { register: () => () => {} },
     commands: { register: () => () => {} },
   }
@@ -488,11 +492,82 @@ test('开头按需阅读规则由插件系统提示提供，并使用当前配�
     assert.equal(sections[0].interpolate, false)
     assert.equal(typeof sections[0].retirement, 'string')
     assert.ok(sections[0].text().includes(expectedIndex))
+    assert.deepEqual(injected.map(({ deps }) => deps), [['webServer']])
   } finally {
     for (const dispose of disposers) dispose()
   }
 
   assert.equal(api.buildLibraryReadingPrompt(path.join(root, 'missing-library')), '')
+})
+
+test('webServer 晚于插件就绪时，交接单 API 等它可用后再注册并随服务卸载', () => {
+  const calls = []
+  const routes = []
+  const fakeWebServer = {
+    register(route) {
+      routes.push(route)
+      return () => {
+        const index = routes.indexOf(route)
+        if (index !== -1) routes.splice(index, 1)
+      }
+    },
+  }
+  const pluginDisposers = []
+  const fakeCtx = {
+    systemPrompt: {
+      section: () => () => {},
+      getSectionOrder: () => 9000,
+    },
+    effect(fn) {
+      const dispose = fn()
+      if (typeof dispose === 'function') pluginDisposers.push(dispose)
+      return dispose
+    },
+    tools: { register: () => () => {} },
+    commands: { register: () => () => {} },
+    inject(deps, callback) {
+      calls.push({ deps, callback })
+    },
+    // 模拟 DSH 0.3.0-rc.4：apply 时 webServer 还没有变成 ACTIVE。
+    // 旧写法只读一次 ctx.get('webServer') 就会永远错过它。
+    get() {
+      return undefined
+    },
+  }
+  mod.apply(fakeCtx)
+  try {
+    assert.equal(calls.length, 1)
+    assert.deepEqual(calls[0].deps, ['webServer'])
+    assert.equal(routes.length, 0)
+
+    // Cordis 会等 webServer ACTIVE 后再运行 ctx.inject 的回调。
+    const childDisposers = []
+    const webCtx = {
+      webServer: fakeWebServer,
+      effect(fn) {
+        const dispose = fn()
+        if (typeof dispose === 'function') childDisposers.push(dispose)
+        return dispose
+      },
+    }
+    calls[0].callback(webCtx)
+    assert.equal(routes.length, 1)
+    assert.equal(routes[0].kind, 'prefix')
+    assert.equal(routes[0].path, '/handoff/api')
+    assert.equal(routes[0].auth, 'required')
+    assert.equal(typeof routes[0].handler, 'function')
+
+    for (const dispose of childDisposers.splice(0)) dispose()
+    assert.equal(routes.length, 0)
+
+    // 服务重启后 Cordis 会再次运行同一个回调；路由能重新挂上，也不留旧路由。
+    calls[0].callback(webCtx)
+    assert.equal(routes.length, 1)
+    while (childDisposers.length) childDisposers.pop()()
+    assert.equal(routes.length, 0)
+  } finally {
+    while (pluginDisposers.length) pluginDisposers.pop()()
+  }
 })
 
 test('跨窗口同步：文件监听中心在内容变化时唤醒等待者', async () => {

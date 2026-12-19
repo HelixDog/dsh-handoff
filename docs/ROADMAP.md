@@ -2,15 +2,16 @@
 
 This is the public roadmap for `dsh-handoff`. It describes direction, not a delivery promise.
 
-## Current preview (`0.1.0-beta.5`)
+## Current preview (`0.1.0-beta.6`)
 
-Working and verified on Windows with DSH `0.3.0-rc.2`:
+Working and verified on Windows with DSH `0.3.0-rc.2` (full feature acceptance), with a DSH `0.3.0-rc.4` regression check for the beta.6 startup fix:
 
 - Native left-navigation entry “交接单” and a main panel; an isolated demo item is used only when no real library is configured.
 - Panel configuration guide: choose an existing handoff directory, validate it (`_index.md` + `## 话题清单`), save `settings.json`, and back up the previous settings.
 - Plugin-owned system-prompt guidance for on-demand handoff reading at conversation start: tells the model to read the configured `_index.md` and then only the matching topic file; no personal `AGENTS.md` rule is needed. The plugin does not read or inject handoff bodies itself for this guide.
 - Real item list, editor (title, summary, keywords, body), revision checks, pre-save backups, backup preview/restore/undo and backup diff.
 - Cross-window/external-edit sync: Host file watching plus a long-poll JSON endpoint (`/handoff/api/watch`) wakes every open panel; an editor whose item changed elsewhere shows a conflict notice and an explicit “load latest” button instead of overwriting.
+- Host API registration waits for the optional `webServer` service with `ctx.inject`; this fixes the DSH `0.3.0-rc.4` startup 404 in the panel and re-registers the route if the service restarts.
 - 30-day auto-archive, manual archive, archived section, and restore with a fresh grace period.
 - Full-text search (active bodies + archived metadata), tag filtering, collapsible global and per-card tag rows, and operation history.
 - First-open token-cost notice for `/handoff` with “do not show again” and a footer link to show it again; native folder picker for the configuration path.

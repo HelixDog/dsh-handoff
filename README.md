@@ -2,7 +2,7 @@
 
 给 [DeepSeek Harness（DSH）](https://github.com/deepseek-ai/deepseek-harness) 用的交接单插件——**公开 Beta**。
 
-> **当前状态：`v0.1.0-beta.5`，公开 Beta 预览。**
+> **当前状态：`v0.1.0-beta.6`，公开 Beta 预览。**
 > 这个预览版有左侧入口、真实交接单的列表与面板编辑（写前备份、并发冲突保护），以及把当前对话的总结写回真实交接单的 `/handoff`。
 > 备份查看/恢复/撤销/差异对比、30 天自动归档、手动归档和归档恢复、搜索/标签/操作历史、索引校验与重新生成也已接入。
 
@@ -56,7 +56,9 @@
 
 如果界面上的“添加插件”不支持选本地文件夹，可以让 DSH 里的 agent 调用 `plugin_manager install_bundle`，参数是这个解压目录的绝对路径。
 
-**兼容性**：`package.json` 的 `engines.dsh` 目前限定 `^0.3.0-rc.2`。DSH 版本更新后可能需要适配。其他操作系统未实测。
+**兼容性**：`package.json` 的 `engines.dsh` 目前限定 `^0.3.0-rc.2`。本插件在 Windows + DSH Desktop 0.3.0-rc.2 做过全功能验收；beta.6 修复了 DSH 0.3.0-rc.4 上 Host 接口没有挂载导致的 HTTP 404，已在 rc.4 实测面板能读取真实列表、实时同步能连上。DSH 版本更新后仍可能需要适配。其他操作系统未实测。
+
+**0.1.0-beta.6（2026-12-19）**：修复 DSH 0.3.0-rc.4 启动时交接单接口未挂载（面板显示“读取失败：HTTP 404”）的问题。Host 现在用 `ctx.inject(['webServer'], …)` 等网站服务就绪后再注册 `/handoff/api`；服务重启时会自动重新挂载，插件卸载时自动撤下。
 
 **卸载**：在 DSH 插件管理里停用/移除 `dsh-handoff`。演示数据与日志留在 `~/.dsh/handoff`，可手动删除。
 

@@ -341,6 +341,46 @@ test('配置引导：保存、验证、备份与环境变量覆盖', async () =>
   assert.ok(history.events.some((event) => event.kind === 'config' && event.libraryDir === scriptedResolved(second)))
 })
 
+test('列表、单条读取与归档条目携带来源会话 id，供客户端打开来源对话', async () => {
+  const lib = await makeLibrary('session-source-fields')
+  const initial = await api.readLibraryItems(lib)
+  assert.equal(initial.items.find((item) => item.id === 'alpha.md').lastSessionId, null)
+
+  const alpha = await api.readLibraryItem(lib, 'alpha.md')
+  const saved = await api.saveLibraryItem(
+    lib,
+    {
+      id: 'alpha.md',
+      title: alpha.title,
+      summary: alpha.summary,
+      content: alpha.content,
+      expectedRevision: alpha.revision,
+    },
+    { via: 'handoff', lastSessionTitle: 'Alpha 来源对话', lastSessionId: 'session-alpha-001' },
+  )
+  assert.equal(saved.ok, true)
+
+  const listed = await api.readLibraryItems(lib)
+  const listedAlpha = listed.items.find((item) => item.id === 'alpha.md')
+  assert.equal(listedAlpha.lastSessionTitle, 'Alpha 来源对话')
+  assert.equal(listedAlpha.lastSessionId, 'session-alpha-001')
+  assert.equal(listed.items.find((item) => item.id === 'beta.md').lastSessionId, null)
+
+  const single = await api.readLibraryItem(lib, 'alpha.md')
+  assert.equal(single.lastSessionTitle, 'Alpha 来源对话')
+  assert.equal(single.lastSessionId, 'session-alpha-001')
+
+  const archived = await api.archiveLibraryItem(lib, {
+    id: 'alpha.md',
+    expectedRevision: saved.revision,
+    reason: 'manual',
+  })
+  assert.equal(archived.archived.lastSessionTitle, 'Alpha 来源对话')
+  assert.equal(archived.archived.lastSessionId, 'session-alpha-001')
+  const archivedList = await api.listArchivedLibraryItems()
+  assert.equal(archivedList.find((item) => item.id === 'alpha.md').lastSessionId, 'session-alpha-001')
+})
+
 test('安全边界：换行/竖线、备份路径穿越、非法归档记录', async () => {
   const lib = await makeLibrary('security')
   const alpha = await api.readLibraryItem(lib, 'alpha.md')
@@ -769,6 +809,94 @@ test('Client 文件夹选择器在点击时才解析 uiWorkspace，服务晚到�
   assert.equal(calls, 1)
   assert.equal(lookups, 2, '每次点击都应重新解析服务')
 })
+
+test('Client 检索增强：打开来源对话，继续话题只预填草稿、不自动发送', async () => {
+  const { plugin } = await loadClientPluginForTest()
+  let workspace
+  let lookups = 0
+  let mainComponent = null
+  const ctx = {
+    get(name) {
+      assert.equal(name, 'uiWorkspace')
+      lookups += 1
+      return workspace
+    },
+    slots: {
+      inject(name, callback) {
+        assert.ok(['main', 'sidebar.panellist'].includes(name))
+        callback()
+      },
+      register(meta, component) {
+        if (meta.name === 'main') mainComponent = component
+      },
+    },
+  }
+  plugin.apply(ctx)
+  assert.equal(lookups, 0)
+  const element = mainComponent({})
+  assert.equal(typeof element.props.openSourceConversation, 'function')
+  assert.equal(typeof element.props.continueTopic, 'function')
+
+  assert.throws(() => element.props.openSourceConversation('session-1'), /不支持打开来源对话/)
+  assert.throws(() => element.props.continueTopic({ id: 'alpha.md', title: 'Alpha' }), /不支持从面板新建对话/)
+
+  const opened = []
+  const started = []
+  workspace = {
+    openSession(sessionId) {
+      opened.push(sessionId)
+    },
+    startSession(...args) {
+      started.push(args)
+    },
+  }
+  element.props.openSourceConversation('session-123')
+  assert.deepEqual(opened, ['session-123'])
+  assert.throws(() => element.props.openSourceConversation('   '), /没有记录来源对话/)
+
+  element.props.continueTopic({ id: 'alpha.md', title: 'Alpha 标题', name: 'Alpha' })
+  assert.equal(started.length, 1)
+  assert.equal(started[0].length, 2)
+  assert.equal(started[0][0], undefined)
+  const options = started[0][1]
+  assert.deepEqual(Object.keys(options).sort(), ['prompt', 'whenDraftExists'])
+  assert.equal(options.whenDraftExists, 'append')
+  assert.match(options.prompt, /《Alpha 标题》/)
+  assert.match(options.prompt, /alpha\.md/)
+  assert.match(options.prompt, /_index\.md/)
+  assert.match(options.prompt, /不要修改交接单/)
+  assert.match(options.prompt, /不要读其他话题/)
+
+  element.props.continueTopic({ id: 'beta.md' })
+  assert.match(started[1][1].prompt, /《beta\.md》/)
+})
+
+async function loadClientPluginForTest() {
+  const source = await readFile(path.join(repoDir, 'client.js'), 'utf8')
+  let definition
+  const sandbox = {
+    window: {
+      __ModuleLoader__: {
+        load(value) {
+          definition = value
+        },
+      },
+    },
+  }
+  vm.runInNewContext(source, sandbox, { filename: 'client.js' })
+  assert.equal(definition.id, 'dsh-handoff')
+  const React = {
+    createElement(type, props, ...children) {
+      return { type, props: props ?? {}, children }
+    },
+  }
+  const plugin = definition.factory((name) => {
+    assert.equal(name, 'react')
+    return React
+  })
+  assert.deepEqual([...plugin.inject], ['slots'])
+  return { plugin }
+}
 
 test('跨窗口同步：文件监听中心在内容变化时唤醒等待者', async () => {
   const hub = api.createLibraryChangeHub()

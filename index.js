@@ -724,6 +724,7 @@ function archivedSummaryFromRecord(record) {
     archiveReason: record.reason === 'auto' ? 'auto' : 'manual',
     updatedVia: record.updatedVia ?? 'legacy-index',
     lastSessionTitle: record.lastSessionTitle ?? null,
+    lastSessionId: record.lastSessionId ?? null,
   }
 }
 
@@ -992,6 +993,7 @@ async function readLibraryItem(libraryDir, id) {
     updatedAt: legacyTimestampToIso(entry.timestamp),
     updatedVia: meta.updatedVia,
     lastSessionTitle: meta.lastSessionTitle,
+    lastSessionId: meta.lastSessionId ?? null,
     revision: libraryRevision(entry.indexLine, body),
     indexLine: entry.indexLine,
     sourceFile: entry.sourceFile,
@@ -1241,6 +1243,7 @@ async function readLibraryItems(libraryDir) {
       updatedAt: legacyTimestampToIso(row.timestamp),
       updatedVia: meta.updatedVia,
       lastSessionTitle: meta.lastSessionTitle,
+      lastSessionId: meta.lastSessionId ?? null,
       revision: null,
       status: 'active',
       sourceFile: row.sourceFile,
@@ -2475,6 +2478,7 @@ export const __test = {
   readLibraryDirConfig,
   readLibraryIndex,
   readLibraryItem,
+  readLibraryItems,
   resetLibraryChangeHub,
   rebuildLibraryIndex,
   restoreArchivedLibraryItem,

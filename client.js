@@ -60,6 +60,39 @@ window.__ModuleLoader__.load({
       }
     }
 
+    const FILTER_STORAGE_KEY = 'dsh-handoff:filters:v1'
+
+    function loadSavedFilters() {
+      try {
+        if (typeof window === 'undefined') return { searchText: '', activeTag: null }
+        const raw = window.localStorage.getItem(FILTER_STORAGE_KEY)
+        if (!raw) return { searchText: '', activeTag: null }
+        const parsed = JSON.parse(raw)
+        return {
+          searchText: typeof parsed?.searchText === 'string' ? parsed.searchText.slice(0, 500) : '',
+          activeTag: typeof parsed?.activeTag === 'string' && parsed.activeTag ? parsed.activeTag.slice(0, 80) : null,
+        }
+      } catch {
+        return { searchText: '', activeTag: null }
+      }
+    }
+
+    function persistFilters(searchText, activeTag) {
+      try {
+        if (typeof window === 'undefined') return
+        if (!searchText && !activeTag) {
+          window.localStorage.removeItem(FILTER_STORAGE_KEY)
+          return
+        }
+        window.localStorage.setItem(
+          FILTER_STORAGE_KEY,
+          JSON.stringify({ searchText: String(searchText ?? '').slice(0, 500), activeTag: activeTag || null }),
+        )
+      } catch {
+        // localStorage unavailable: filters remain session-only.
+      }
+    }
+
     const styles = {
       page: {
         boxSizing: 'border-box',
@@ -126,6 +159,19 @@ window.__ModuleLoader__.load({
         font: 'inherit',
         fontSize: 13,
         fontWeight: 600,
+        cursor: 'pointer',
+      },
+      linkButton: {
+        appearance: 'none',
+        border: 'none',
+        background: 'transparent',
+        color: 'var(--dsw-alias-label-primary)',
+        padding: 0,
+        margin: 0,
+        font: 'inherit',
+        textAlign: 'left',
+        textDecoration: 'underline',
+        textUnderlineOffset: 2,
         cursor: 'pointer',
       },
       field: { display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 14 },
@@ -257,16 +303,17 @@ window.__ModuleLoader__.load({
       },
     }
 
-    function HandoffPanel({ pickDirectory } = {}) {
+    function HandoffPanel({ pickDirectory, openSourceConversation, continueTopic } = {}) {
       const [state, setState] = useState({ status: 'loading', items: [], archivedItems: [], mode: 'demo', library: null, error: null })
       const [refreshing, setRefreshing] = useState(false)
       const [editor, setEditor] = useState(null)
       const [backupView, setBackupView] = useState(null)
       const [flash, setFlash] = useState(null)
-      const [searchText, setSearchText] = useState('')
+      const [initialFilters] = useState(loadSavedFilters)
+      const [searchText, setSearchText] = useState(initialFilters.searchText)
       const [searchResult, setSearchResult] = useState(null)
       const [searching, setSearching] = useState(false)
-      const [activeTag, setActiveTag] = useState(null)
+      const [activeTag, setActiveTag] = useState(initialFilters.activeTag)
       const [tagsExpanded, setTagsExpanded] = useState(false)
       const [expandedCardTags, setExpandedCardTags] = useState({})
       const [indexView, setIndexView] = useState(null)
@@ -277,6 +324,7 @@ window.__ModuleLoader__.load({
       const [tokenNoticeDontShow, setTokenNoticeDontShow] = useState(false)
       const [syncMode, setSyncMode] = useState('polling')
       const [editorCheckTick, setEditorCheckTick] = useState(0)
+      const [restoreSearchPending, setRestoreSearchPending] = useState(() => Boolean(initialFilters.searchText.trim()))
       const pageRef = React.useRef(null)
       const editorRef = React.useRef(null)
       editorRef.current = editor
@@ -314,6 +362,10 @@ window.__ModuleLoader__.load({
         const timer = setInterval(() => void load(), 10000)
         return () => clearInterval(timer)
       }, [load])
+
+      useEffect(() => {
+        persistFilters(searchText, activeTag)
+      }, [searchText, activeTag])
 
       // 实时同步：Host 监听文件变化，这里用长轮询等待“变了”的通知。
       useEffect(() => {
@@ -749,9 +801,41 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const clearSearch = () => {
+      const clearFilters = () => {
         setSearchText('')
         setSearchResult(null)
+        setActiveTag(null)
+      }
+
+      useEffect(() => {
+        if (!restoreSearchPending) return
+        if (state.status !== 'ready' || state.mode !== 'library') return
+        setRestoreSearchPending(false)
+        if (searchText.trim()) void runSearch()
+      }, [restoreSearchPending, state.status, state.mode, searchText])
+
+      const openSource = (item) => {
+        if (!item?.lastSessionId) return
+        try {
+          if (typeof openSourceConversation !== 'function') {
+            throw new Error('当前 DSH 版本不支持打开来源对话，请手动在左侧找到该对话。')
+          }
+          openSourceConversation(item.lastSessionId)
+        } catch (error) {
+          window.alert('打开来源对话失败：' + String(error?.message ?? error))
+        }
+      }
+
+      const startContinueTopic = (item) => {
+        if (!item || item.missing) return
+        try {
+          if (typeof continueTopic !== 'function') {
+            throw new Error('当前 DSH 版本不支持从面板继续话题，请点击左侧“新会话”后手动说明要接续的话题。')
+          }
+          continueTopic(item)
+        } catch (error) {
+          window.alert('继续这个话题失败：' + String(error?.message ?? error))
+        }
       }
 
       const loadIndexCheck = async () => {
@@ -980,7 +1064,7 @@ window.__ModuleLoader__.load({
 
       const isLibrary = state.mode === 'library'
       const leadText = isLibrary
-        ? '本机交接单库：显示序号、名称、内容简述、最后更新时间等。点“编辑”修改内容，点“备份”查看/恢复旧版本，点“归档”移到下方归档区。'
+        ? '本机交接单库：显示序号、名称、内容简述、最后更新时间等。点“继续这个话题”会在新对话输入框预填阅读提示（不会自动发送）；点“最后更新对话”里的标题可打开来源对话；点“编辑”修改内容，点“备份”查看/恢复旧版本，点“归档”移到下方归档区。'
         : '当前还没有配置真实交接单库，所以这里显示隔离的演示条目。点右上角“配置目录”，填写已有交接单文件夹的完整路径，就会切换到真实列表。'
       const noticeText = isLibrary
         ? '保存会改对应交接单和 _index.md，并在写入前备份当前版本（每个条目最多留 3 份）。恢复旧版本前也会先备份当前版。超过 30 天未更新的交接单会在插件自动检查时归档；归档不会删除正文。不会改 AGENTS.md。也可以输入 /handoff 话题名 让当前模型更新。其他窗口或外部程序改了文件，面板会自动同步；正在编辑的那份被别人改过时会提示先载入最新版本。'
@@ -1424,6 +1508,21 @@ window.__ModuleLoader__.load({
       const knownItems = new Map(
         [...state.items, ...state.archivedItems].map((item) => [item.id, item.name || item.title || item.id]),
       )
+      const renderSourceConversation = (item) => {
+        if (isLibrary && item.lastSessionId) {
+          return h(
+            'button',
+            {
+              type: 'button',
+              style: styles.linkButton,
+              title: '打开最后更新这份交接单的对话',
+              onClick: () => openSource(item),
+            },
+            (item.lastSessionTitle || '未命名对话') + ' ↗',
+          )
+        }
+        return h('span', null, isLibrary ? librarySourceLabel(item) : updateSourceLabel(item.updatedVia))
+      }
 
       const toolbarView = isLibrary
         ? h(
@@ -1454,8 +1553,8 @@ window.__ModuleLoader__.load({
                 { type: 'button', style: styles.button, disabled: searching, onClick: () => void runSearch() },
                 searching ? '搜索中…' : '搜索',
               ),
-              searchActive || searchText
-                ? h('button', { type: 'button', style: styles.button, onClick: clearSearch }, '清空搜索')
+              filterActive || searchText
+                ? h('button', { type: 'button', style: styles.button, onClick: clearFilters }, '清除筛选')
                 : null,
               h('button', { type: 'button', style: styles.button, onClick: () => void openIndexView() }, '索引校验'),
               h('button', { type: 'button', style: styles.button, onClick: () => void openHistory() }, '操作历史'),
@@ -2055,6 +2154,20 @@ window.__ModuleLoader__.load({
                             {
                               type: 'button',
                               style: styles.button,
+                              disabled: item.missing === true,
+                              title:
+                                item.missing === true
+                                  ? '正文文件缺失，无法继续这个话题'
+                                  : '打开新对话，把这份交接单的阅读提示放进输入框；不会自动发送或调用模型',
+                              onClick: () => startContinueTopic(item),
+                            },
+                            '继续这个话题',
+                          ),
+                          h(
+                            'button',
+                            {
+                              type: 'button',
+                              style: styles.button,
                               onClick: () => void openEditor(item),
                             },
                             '编辑',
@@ -2095,13 +2208,7 @@ window.__ModuleLoader__.load({
                     h('span', { style: styles.metaLabel }, '最后更新时间'),
                     h('span', null, formatTime(item.updatedAt)),
                     h('span', { style: styles.metaLabel }, '最后更新对话'),
-                    h(
-                      'span',
-                      null,
-                      isLibrary
-                        ? librarySourceLabel(item)
-                        : updateSourceLabel(item.updatedVia),
-                    ),
+                    renderSourceConversation(item),
                     ...(item.revision != null
                       ? [
                           h('span', { key: 'rev-label', style: styles.metaLabel }, '修订号'),
@@ -2183,7 +2290,7 @@ window.__ModuleLoader__.load({
                           h('span', { style: styles.metaLabel }, '原最后更新时间'),
                           h('span', null, formatTime(item.updatedAt)),
                           h('span', { style: styles.metaLabel }, '最后更新对话'),
-                          h('span', null, librarySourceLabel(item)),
+                          renderSourceConversation(item),
                         ),
                         h(
                           'div',
@@ -2232,10 +2339,37 @@ window.__ModuleLoader__.load({
           }
           return uiWorkspace.pickDirectory()
         }
+        const openSourceConversation = (sessionId) => {
+          const id = String(sessionId ?? '').trim()
+          if (!id) throw new Error('这份交接单没有记录来源对话。')
+          const uiWorkspace = ctx.get('uiWorkspace')
+          if (!uiWorkspace || typeof uiWorkspace.openSession !== 'function') {
+            throw new Error('当前 DSH 版本不支持打开来源对话，请手动在左侧找到该对话。')
+          }
+          uiWorkspace.openSession(id)
+        }
+        const buildContinuePrompt = (item) => {
+          const title = String(item?.title || item?.name || item?.id || '未命名话题').replace(/\s+/g, ' ').trim() || '未命名话题'
+          const id = String(item?.id ?? '').trim()
+          return [
+            '请先读交接单《' + title + '》' + (id ? '（文件 ' + id + '）' : '') + '：先看交接单总目录 _index.md 里这一行，再读对应话题全文。',
+            '读完后先用两三句话确认你理解的现状、待办和下一步；在我明确说“更新交接单”之前，不要修改交接单。',
+            id ? '读取时只读这份话题，不要读其他话题。' : '',
+          ].filter(Boolean).join('\n')
+        }
+        const continueTopic = (item) => {
+          const uiWorkspace = ctx.get('uiWorkspace')
+          if (!uiWorkspace || typeof uiWorkspace.startSession !== 'function') {
+            throw new Error('当前 DSH 版本不支持从面板新建对话，请点击左侧“新会话”后手动说明要接续的话题。')
+          }
+          uiWorkspace.startSession(undefined, { prompt: buildContinuePrompt(item), whenDraftExists: 'append' })
+        }
         const PanelWithDirectoryPicker = (props) =>
           h(HandoffPanel, {
             ...props,
             pickDirectory,
+            openSourceConversation,
+            continueTopic,
           })
         ctx.slots.inject('main', () =>
           ctx.slots.register({ name: 'main', key: 'handoff' }, PanelWithDirectoryPicker),

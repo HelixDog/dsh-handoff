@@ -40,13 +40,13 @@
 这是 Beta 预览，以下功能**尚未实现，不要当成已可用**：
 
 - npm 打包、更多 DSH 版本与操作系统的适配；
-- 在干净 DSH profile 上从 GitHub ZIP 安装/升级的最终验收（本机开发环境与真实面板写入已验收）。
+- 官方“添加插件”/`dsh plugin add` 的 pnpm 安装链路、从 GitHub ZIP 一键安装与升级：beta.8 的 ZIP 已解压核对并在全新 profile 以本地 `link:` 加载通过，但本机 pnpm 不可用（`pnpm is not installed for this Node.js version.`；临时装的 pnpm 12 又报 `ERR_PNPM_STORE_DIR_OPEN_OPERATION_LOCK ... 拒绝访问`），官方安装器流程需在有可用 pnpm 的环境补验。
 
 完整的目标范围和优先级见 [docs/ROADMAP.md](docs/ROADMAP.md)。这些会在后续版本逐项接入；预览版的数据格式和接口可能变化。
 
 ## 安装（本地预览）
 
-本仓库的验收环境是 **Windows + 官方安装版 DSH 0.4.0-rc.2**；自动化与隔离验收使用 DSH 的 Web 运行方式（隔离的 DSH_HOME / web profile / DATA_DIR / 合成测试库），**不是 DSH Desktop 图形界面的“添加插件”流程**。装有官方安装版时，也可以按下面步骤用“添加插件”选解压目录，或让 agent 调用 `plugin_manager install_bundle`；干净 profile 的安装验收记录随 Release 说明给出。**从 GitHub 下载 ZIP 后在另一台电脑安装**尚未在第二台机器实测。
+本仓库的验收环境是 **Windows + 官方安装版 DSH 0.4.0-rc.2**；自动化与隔离验收使用 DSH 的 Web 运行方式（隔离的 DSH_HOME / web profile / DATA_DIR / 合成测试库），**不是 DSH Desktop 图形界面的“添加插件”流程**。装有官方安装版时，也可以按下面步骤用“添加插件”选解压目录，或让 agent 调用 `plugin_manager install_bundle`；但 `0.1.0-beta.8` 在本机只验证了 ZIP 内容完整性和全新 profile 的本地 `link:` 加载，官方安装器链路因本机 pnpm 不可用未通过（见下方验证记录）。**从 GitHub 下载 ZIP 后在另一台电脑安装**尚未在第二台机器实测。
 
 1. 在仓库页面点 **Code → Download ZIP**，解压到一个**固定**的本地目录，例如 `D:\dsh-handoff`。不要放在临时目录；这个目录之后会作为本地插件源继续使用。
 2. 打开 DSH 的 **插件** 页，用 **添加插件** 选择解压后的 `dsh-handoff` 目录。
@@ -59,6 +59,8 @@
 **兼容性**：`package.json` 的 `engines.dsh` 为 `^0.4.0-rc.2`，这是声明范围，大于实际实测范围。`0.1.0-beta.8` 实际实测通过的版本是 **Windows + DSH 0.4.0-rc.2（官方安装版）**：在隔离的 DSH_HOME / web profile、隔离 DATA_DIR 与合成测试库里验证了加载、面板、工具、系统提示、`/handoff` 完整闭环、数据读写、重启、卸载/重装，以及通过 DSH 插件管理停用/启用；`host-smoke` 覆盖 HTTP 全流程，客户端文件夹选择器的懒解析另有自动化测试。**DSH 0.3.x 不在本版本支持范围。** 其他操作系统与 0.4.x 的更晚版本尚未实测；升级 DSH 后请先跑下面的宿主兼容性冒烟测试，并重新核对 `docs/DETAIL.md` 里列出的扩展点。beta.6 修复的 DSH 0.3.0-rc.4 启动 404 问题（`ctx.inject(['webServer'])`）在 0.4.0-rc.2 上继续有效。
 
 **0.1.0-beta.8（2027-01-01）**：修复 DSH 0.4 下“选择文件夹…”首次加载时被禁用、点击无反应的问题。`client.js` 现在在点击时才解析 `uiWorkspace`（不再在插件加载瞬间只读一次），服务晚就绪仍可用；服务确实不可用时给出中文提示，手动输入路径不受影响。新增客户端选择器懒解析的自动化测试（共 15 项）；修正 README 中安装/验证环境的表述；补充 DSH 插件管理停用/启用的实机验证记录。
+
+**0.1.0-beta.8 验证记录（2027-01-01）**：Node 24 语法检查、15/15 单元测试与 31/31 宿主冒烟通过；Node 26 语法检查与 15/15 单元测试通过；GitHub Actions 在 `2ced8c3` 上 Ubuntu/Windows 两个 Node 24 任务均通过；隔离 DSH 0.4.0-rc.2 Web 实例实测原生文件夹选择器可弹出并回填路径、配置保存后可读取 2 条合成交接单、取消后设置不变；GitHub ZIP 解压包在全新隔离 profile 中以本地 `link:` 加载后接口未登录 401、登录后 200、读取 2 条合成条目通过。官方 pnpm 安装器链路未通过（环境原因，见上）。
 
 **0.1.0-beta.7（2027-01-01）**：适配 DSH 0.4.0-rc.2。`engines.dsh` 更新为 `^0.4.0-rc.2`；`/handoff` 让模型跟进的消息补上非空 `id`（与 `role` 一起满足 0.4 的 `UserMessage` 校验，避免写出会被加载校验拒绝的坏事件）；新增 `scripts/host-smoke.mjs` 宿主兼容性冒烟测试和 2 项自动化测试（共 14 项）；同步兼容性说明。
 

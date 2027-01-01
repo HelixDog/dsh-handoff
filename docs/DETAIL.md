@@ -4,7 +4,7 @@
 
 ## 当前已经验证
 
-- **文件夹选择器修复（beta.8）**：修复 DSH 0.4 客户端在 `uiWorkspace` 服务晚于插件就绪时，“选择文件夹…”首次加载被禁用、点击无反应的问题。`client.js` 改为在点击时解析 `uiWorkspace` 并调用 `pickDirectory()`；服务确实不可用时给出中文提示，仍可手动填写完整路径。自动化测试覆盖“懒解析、晚到服务可选、不可用时报中文错误”；`host-smoke` 不覆盖面板 UI，实际界面表现按本文末尾的人工验收清单确认。
+- **文件夹选择器修复（beta.8）**：修复 DSH 0.4 客户端在 `uiWorkspace` 服务晚于插件就绪时，“选择文件夹…”首次加载被禁用、点击无反应的问题。`client.js` 改为在点击时解析 `uiWorkspace` 并调用 `pickDirectory()`；服务确实不可用时给出中文提示，仍可手动填写完整路径。自动化测试覆盖“懒解析、晚到服务可选、不可用时报中文错误”。隔离 DSH 0.4.0-rc.2 Web 实例实测：首次加载（未重载插件）按钮可用；点击后 DSH 启动独立原生选择器窗口，选择后路径回填到输入框；取消后按钮恢复、设置不变；保存配置后读取 2 条合成交接单。`host-smoke` 仍不覆盖这些界面步骤。
 - **DSH 0.4.0-rc.2 适配（beta.7，历史记录）**：`engines.dsh` 为 `^0.4.0-rc.2`；`/handoff` 的真实库/演示两条路径都会在 `agent.followup` 消息里带上非空 `id` 与 `role: 'user'`（DSH 0.4 的 `UserMessage` 校验要求；缺 `id` 的消息在 0.4 上不符合数据契约）。在隔离 DSH_HOME、隔离 web profile、独立 DATA_DIR 和合成测试库中实测：插件加载无兼容性拒绝；未登录 `/handoff/api/health` 返回 401、登录后 200；面板、4 个工具与系统提示段均出现；`/handoff` 由模型完整走通 `handoff_library_read → handoff_library_save`（记录 `source: handoff`、revision 变化、`updatedVia: handoff`）；读取/保存/409/备份/恢复/归档/恢复归档/索引/搜索/历史/同步均通过；重启后状态保持；**在隔离 profile 清单中移除再加回插件后**，接口从 404 恢复为 401/200、侧栏入口消失后恢复。**实机验收的当前支持版本是 Windows + DSH 0.4.0-rc.2；DSH 0.3.x 不在本版本支持范围。**
 - **通过 DSH 插件管理停用/启用（M1 收尾 C5）**：在 DSH 插件页实际点击“停用插件”后状态为“已关闭”、API 返回 404、刷新后侧栏入口消失；点击“启用插件”后状态为“运行中”、API 401/200、侧栏入口与面板恢复，数据哈希未变（隔离环境及合成测试库）。
 - 左侧导航出现“交接单”入口，点击后打开面板。
@@ -27,7 +27,8 @@
 
 - 仓库自带 `tests/library.test.mjs`（15 项）：只使用系统临时目录和合成交接单，不读取个人数据。覆盖编辑/冲突、备份/对比/恢复、归档、索引校验/重建、搜索/历史、配置引导、客户端文件夹选择器懒解析、跨窗口同步、开头阅读提示、`webServer` 晚就绪时的路由注册/卸载、安全边界和 `/handoff` 中间层。
 - 宿主兼容性冒烟测试 `scripts/host-smoke.mjs`（15 项之外的独立脚本，`npm run smoke:host`）：在临时 DSH_HOME + 官方 web 模板 profile + 合成测试库 + 独立 DATA_DIR 下启动真实 DSH 0.4 Web 实例并跑插件 HTTP API 全流程（加载、401/200、读写、409、备份、恢复、归档、索引、搜索、历史、同步、重启）。需要 `DSH_NODE_EXECUTABLE` 与 `DSH_INSTALL_DIR`，不需要模型和 API key，不读取真实数据。**不会自动验证**面板 UI 显示、原生确认框、文件夹选择器的实际界面和模型驱动的 `/handoff` 闭环；这几项按下面的验收清单人工验证。
-- 执行 `npm test`（Node.js 24）可运行全部测试；GitHub Actions 在 Ubuntu 和 Windows 上自动运行。
+- 执行 `npm test`（Node.js 24）可运行全部测试；GitHub Actions 在 Ubuntu 和 Windows 上自动运行。2027-01-01 的 beta.8 提交上，两个平台 Node 24 的 `npm test` 均实际通过；本地 Node 24 为 15/15 + 宿主冒烟 31/31，Node 26 为 15/15。
+- 干净 profile 与 ZIP：beta.8 的 GitHub ZIP 解压包（15 个文件）已核对完整，并在全新隔离 profile 中以本地 `link:` 加载；接口未登录 401、登录后 200、读取 2 条合成交接单、归档 0 条。**官方 `dsh plugin ... add` 的 pnpm 安装链路在本机未通过**（本机 pnpm 报 `pnpm is not installed for this Node.js version.`；临时 pnpm 12 报 `ERR_PNPM_STORE_DIR_OPEN_OPERATION_LOCK ... 拒绝访问`），官方安装器/升级流程待在有可用 pnpm 的环境补验。
 - 安全边界：索引文件名只接受库内普通 `.md`；拒绝 `../`、子目录和 `_index.md`；简述不能换行或包含 ` | `；关键词不能含竖线；备份名与归档记录均有校验；面板 API 需 DSH 登录态并检查同源。
 
 ## 当前限制
@@ -36,6 +37,7 @@
 - 如果设置了 `DSH_HANDOFF_LIBRARY` 环境变量，它会覆盖面板里的目录配置。
 - 运行数据在用户自己的 `~/.dsh/handoff`（可用 `DSH_HANDOFF_DATA_DIR` 覆盖），不在仓库里。
 - `/handoff` 会让当前模型读取目标交接单全文，可能把其中的敏感信息交给已配置的模型提供方。
+- 官方“添加插件”安装/升级依赖可用的 pnpm；本机 pnpm 不可用，因此该链路未完成验收（beta.8）。
 - 不依赖、也不修改 `AGENTS.md`。
 
 完整说明和安装步骤见仓库的 README。

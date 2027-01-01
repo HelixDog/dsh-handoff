@@ -27,7 +27,7 @@ Working and verified on Windows with DSH `0.4.0-rc.2` (the current supported run
 
 ## Next
 
-1. **Release engineering** — clean-profile install/upgrade test, stable DSH compatibility check, release notes/tag, decide npm vs GitHub Release.
+1. **Release engineering** — GitHub Actions green on the 0.1.0-beta.8 commit and ZIP contents link-loaded in a fresh profile; the official pnpm installer/upgrade flow still needs a machine with a working pnpm; npm publishing not started.
 2. **Operation log API for third-party tools.**
 3. **Retrieval polish** — source-session jump, quick-continue prompt, saved filters.
 4. **Polish** — compact summary diff display, auto-hide expand buttons when tags fit one line, log rotation, configurable archive age.

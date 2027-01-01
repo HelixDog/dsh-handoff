@@ -2,9 +2,9 @@
 
 This is the public roadmap for `dsh-handoff`. It describes direction, not a delivery promise.
 
-## Current preview (`0.1.0-beta.7`)
+## Current preview (`0.1.0-beta.8`)
 
-Working and verified on Windows with DSH `0.4.0-rc.2` (the current supported runtime; M1 isolated web-profile acceptance with synthetic data: load, panel, tools, prompt section, `/handoff` read→save loop, data flows, restart and disable/reload). Earlier acceptance on `0.3.0-rc.2` and the `0.3.0-rc.4` regression belong to beta.6 history; DSH 0.3.x is no longer in this release's support range:
+Working and verified on Windows with DSH `0.4.0-rc.2` (the current supported runtime; isolated web-profile acceptance with synthetic data: load, panel, tools, prompt section, `/handoff` read→save loop, data flows, restart, actual plugin-manager disable/enable; beta.8 adds on-demand folder-picker resolution). Earlier acceptance on `0.3.0-rc.2` and the `0.3.0-rc.4` regression belong to beta.6 history; DSH 0.3.x is no longer in this release's support range:
 
 - Native left-navigation entry “交接单” and a main panel; an isolated demo item is used only when no real library is configured.
 - Panel configuration guide: choose an existing handoff directory, validate it (`_index.md` + `## 话题清单`), save `settings.json`, and back up the previous settings.
@@ -15,11 +15,11 @@ Working and verified on Windows with DSH `0.4.0-rc.2` (the current supported run
 - `/handoff` follow-up messages carry a non-empty `id` and `role: 'user'`, matching the DSH 0.4 `UserMessage` contract used by inbox projections and session-log validation.
 - 30-day auto-archive, manual archive, archived section, and restore with a fresh grace period.
 - Full-text search (active bodies + archived metadata), tag filtering, collapsible global and per-card tag rows, and operation history.
-- First-open token-cost notice for `/handoff` with “do not show again” and a footer link to show it again; native folder picker for the configuration path.
+- First-open token-cost notice for `/handoff` with “do not show again” and a footer link to show it again; native folder picker for the configuration path, resolved when clicked so a late `uiWorkspace` service is usable on DSH 0.4, with manual-path fallback.
 - Configuration card shows the current directory and an explicit “更改目录” action; the edit state includes the native picker and manual path input.
 - Index validation and safe rebuild with backups of old indexes.
 - `/handoff <topic>` for real items: target binding, session-title recording, and the same revision/backup-safe save path. Falls back to the isolated demo only when no real library is configured.
-- Repository tests (`npm test`, 14 tests) on synthetic temp data, plus GitHub Actions on Ubuntu and Windows.
+- Repository tests (`npm test`, 15 tests) on synthetic temp data (including the client folder-picker lazy resolution), plus GitHub Actions on Ubuntu and Windows.
 - Host compatibility smoke script (`npm run smoke:host`): a throwaway DSH_HOME/web profile, synthetic library and real DSH 0.4 web instance covering load, auth, reads/writes, conflicts, backups, archive, index, search, history, live sync and restart without a model call.
 - Security boundaries: safe library filenames only, single-line index fields, backup/archive record validation, same-origin API checks, 2 MB request limit.
 - Runtime data stored under the user's `~/.dsh/handoff` (override: `DSH_HANDOFF_DATA_DIR`).

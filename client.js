@@ -2222,14 +2222,20 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots'],
       apply(ctx) {
-        const uiWorkspace = ctx.get('uiWorkspace')
+        // Resolve the optional service at click time, not once during apply():
+        // on DSH 0.4 the client plugin can load before uiWorkspace is active.
+        // HandoffPanel still accepts manual paths if the service is unavailable.
+        const pickDirectory = async () => {
+          const uiWorkspace = ctx.get('uiWorkspace')
+          if (!uiWorkspace || typeof uiWorkspace.pickDirectory !== 'function') {
+            throw new Error('当前 DSH 版本没有提供文件夹选择器，请直接填写或粘贴完整路径。')
+          }
+          return uiWorkspace.pickDirectory()
+        }
         const PanelWithDirectoryPicker = (props) =>
           h(HandoffPanel, {
             ...props,
-            pickDirectory:
-              uiWorkspace && typeof uiWorkspace.pickDirectory === 'function'
-                ? () => uiWorkspace.pickDirectory()
-                : null,
+            pickDirectory,
           })
         ctx.slots.inject('main', () =>
           ctx.slots.register({ name: 'main', key: 'handoff' }, PanelWithDirectoryPicker),

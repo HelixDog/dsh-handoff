@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import vm from 'node:vm'
 
 // All tests use synthetic handoff data in a temporary directory. No personal
 // handoff file and no user ~/.dsh data is read or written.
@@ -700,6 +701,73 @@ test('apply 向宿主注册 4 个工具、1 个命令、提示段与 webServer �
   } finally {
     while (pluginDisposers.length) pluginDisposers.pop()()
   }
+})
+
+test('Client 文件夹选择器在点击时才解析 uiWorkspace，服务晚到仍可用', async () => {
+  const source = await readFile(path.join(repoDir, 'client.js'), 'utf8')
+  let definition
+  const sandbox = {
+    window: {
+      __ModuleLoader__: {
+        load(value) {
+          definition = value
+        },
+      },
+    },
+  }
+  vm.runInNewContext(source, sandbox, { filename: 'client.js' })
+  assert.equal(definition.id, 'dsh-handoff')
+  const React = {
+    createElement(type, props, ...children) {
+      return { type, props: props ?? {}, children }
+    },
+  }
+  const plugin = definition.factory((name) => {
+    assert.equal(name, 'react')
+    return React
+  })
+  assert.deepEqual([...plugin.inject], ['slots'])
+
+  let uiWorkspace
+  let lookups = 0
+  let mainComponent = null
+  const ctx = {
+    get(name) {
+      assert.equal(name, 'uiWorkspace')
+      lookups += 1
+      return uiWorkspace
+    },
+    slots: {
+      inject(name, callback) {
+        assert.ok(['main', 'sidebar.panellist'].includes(name))
+        callback()
+      },
+      register(meta, component) {
+        if (meta.name === 'main') mainComponent = component
+      },
+    },
+  }
+  plugin.apply(ctx)
+  assert.equal(lookups, 0, 'apply() 不应同步读取尚未就绪的 uiWorkspace')
+  assert.ok(mainComponent, '主面板 slot 应已注册')
+
+  const element = mainComponent({ marker: 'prop' })
+  assert.equal(element.props.marker, 'prop')
+  assert.equal(typeof element.props.pickDirectory, 'function')
+
+  await assert.rejects(() => element.props.pickDirectory(), /没有提供文件夹选择器/)
+  assert.equal(lookups, 1)
+
+  let calls = 0
+  uiWorkspace = {
+    pickDirectory() {
+      calls += 1
+      return Promise.resolve('D:/synthetic/target')
+    },
+  }
+  assert.equal(await element.props.pickDirectory(), 'D:/synthetic/target')
+  assert.equal(calls, 1)
+  assert.equal(lookups, 2, '每次点击都应重新解析服务')
 })
 
 test('跨窗口同步：文件监听中心在内容变化时唤醒等待者', async () => {

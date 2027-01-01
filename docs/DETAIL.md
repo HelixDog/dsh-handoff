@@ -28,7 +28,7 @@
 
 - 仓库自带 `tests/library.test.mjs`（18 项）：只使用系统临时目录和合成交接单，不读取个人数据。覆盖编辑/冲突、备份/对比/恢复、归档、索引校验/重建、搜索/历史、配置引导、客户端文件夹选择器懒解析、来源会话 id 字段、来源对话跳转与继续话题预填草稿、筛选存储、操作日志轮转、跨窗口同步、开头阅读提示、`webServer` 晚就绪时的路由注册/卸载、安全边界和 `/handoff` 中间层。
 - 宿主兼容性冒烟测试 `scripts/host-smoke.mjs`（18 项之外的独立脚本，`npm run smoke:host`）：在临时 DSH_HOME + 官方 web 模板 profile + 合成测试库 + 独立 DATA_DIR 下启动真实 DSH 0.4 Web 实例并跑插件 HTTP API 全流程（加载、401/200、读写、409、备份、恢复、归档、索引、搜索、历史、同步、重启）。需要 `DSH_NODE_EXECUTABLE` 与 `DSH_INSTALL_DIR`，不需要模型和 API key，不读取真实数据。**不会自动验证**面板 UI 显示、原生确认框、文件夹选择器的实际界面和模型驱动的 `/handoff` 闭环；这几项按下面的验收清单人工验证。
-- 执行 `npm test`（Node.js 24）可运行全部测试；GitHub Actions 在 Ubuntu 和 Windows 上自动运行。2027-01-01 的 beta.8 提交上，两个平台 Node 24 的 `npm test` 均实际通过；本地 Node 24 为 15/15 + 宿主冒烟 31/31，Node 26 为 15/15。
+- 执行 `npm test`（Node.js 24）可运行全部测试；GitHub Actions 在 Ubuntu 和 Windows 上自动运行。2027-01-01 的 beta.8 提交上，两个平台 Node 24 的 `npm test` 均实际通过；本地 Node 24 为 15/15 + 宿主冒烟 31/31，Node 26 为 15/15。beta.9（提交 `83704e2`）在 Ubuntu/Windows 两个平台也实际通过；本地 Node 24 为 18/18 + 宿主冒烟 31/31，Node 26 为 18/18。
 - 干净 profile 与 ZIP：beta.8 的 GitHub ZIP 解压包（15 个文件）已核对完整，并在全新隔离 profile 中以本地 `link:` 加载；接口未登录 401、登录后 200、读取 2 条合成交接单、归档 0 条。**官方 `dsh plugin ... add` 的 pnpm 安装链路在本机未通过**（本机 pnpm 报 `pnpm is not installed for this Node.js version.`；临时 pnpm 12 报 `ERR_PNPM_STORE_DIR_OPEN_OPERATION_LOCK ... 拒绝访问`），官方安装器/升级流程待在有可用 pnpm 的环境补验。
 - 安全边界：索引文件名只接受库内普通 `.md`；拒绝 `../`、子目录和 `_index.md`；简述不能换行或包含 ` | `；关键词不能含竖线；备份名与归档记录均有校验；面板 API 需 DSH 登录态并检查同源。
 

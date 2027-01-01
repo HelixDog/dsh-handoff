@@ -2,7 +2,7 @@
 
 给 [DeepSeek Harness（DSH）](https://github.com/deepseek-ai/deepseek-harness) 用的交接单插件——**公开 Beta**。
 
-> **当前状态：`v0.1.0-beta.8`，公开 Beta 预览。**
+> **当前状态：`v0.1.0-beta.9`，公开 Beta 预览。**
 > 这个预览版有左侧入口、真实交接单的列表与面板编辑（写前备份、并发冲突保护），以及把当前对话的总结写回真实交接单的 `/handoff`。
 > 备份查看/恢复/撤销/差异对比、30 天自动归档、手动归档和归档恢复、搜索/标签/操作历史、索引校验与重新生成也已接入。
 
@@ -33,6 +33,8 @@
 - 运行数据放在**用户自己的 `.dsh` 数据目录**里（默认 `~/.dsh/handoff`），不在插件仓库里，也不在 DSH 工作区里。
 - 不需要、也不会修改 `AGENTS.md`；不需要旧的两个 hook 包。
 
+- **检索增强（beta.9）**：每条真实交接单新增 **继续这个话题**：点击后打开一个新对话，把“先读这份交接单、确认现状与待办”的阅读提示预填进输入框（**不自动发送、不自动调用模型**；新对话里已有草稿时会追加，不覆盖）。有来源对话记录的条目在“最后更新对话”处显示可点击的标题和 ↗，点击可回到上次更新它的对话；旧数据没有来源对话时不会出现死按钮。搜索词和选中的标签筛选会保存在本机浏览器里，刷新或重开面板后恢复并自动重查，**清除筛选**可一键清空；操作历史日志超过 2 MB 会自动轮转，并保留前后两份供历史查看。
+
 > `/handoff` 会唤醒当前对话模型，产生一轮新的模型调用，**照常计费**。这是 DSH 的模型用量，不是本插件联网收费。
 
 ## 它还不能做什么
@@ -41,12 +43,13 @@
 
 - npm 打包、更多 DSH 版本与操作系统的适配；
 - 官方“添加插件”/`dsh plugin add` 的 pnpm 安装链路、从 GitHub ZIP 一键安装与升级：beta.8 的 ZIP 已解压核对并在全新 profile 以本地 `link:` 加载通过，但本机 pnpm 不可用（`pnpm is not installed for this Node.js version.`；临时装的 pnpm 12 又报 `ERR_PNPM_STORE_DIR_OPEN_OPERATION_LOCK ... 拒绝访问`），官方安装器流程需在有可用 pnpm 的环境补验。
+- 其余界面打磨（标签放得下时自动隐藏“展开全部”、长简述的差异展示更紧凑）尚未完成；操作历史日志轮转已加入 beta.9。
 
 完整的目标范围和优先级见 [docs/ROADMAP.md](docs/ROADMAP.md)。这些会在后续版本逐项接入；预览版的数据格式和接口可能变化。
 
 ## 安装（本地预览）
 
-本仓库的验收环境是 **Windows + 官方安装版 DSH 0.4.0-rc.2**；自动化与隔离验收使用 DSH 的 Web 运行方式（隔离的 DSH_HOME / web profile / DATA_DIR / 合成测试库），**不是 DSH Desktop 图形界面的“添加插件”流程**。装有官方安装版时，也可以按下面步骤用“添加插件”选解压目录，或让 agent 调用 `plugin_manager install_bundle`；但 `0.1.0-beta.8` 在本机只验证了 ZIP 内容完整性和全新 profile 的本地 `link:` 加载，官方安装器链路因本机 pnpm 不可用未通过（见下方验证记录）。**从 GitHub 下载 ZIP 后在另一台电脑安装**尚未在第二台机器实测。
+本仓库的验收环境是 **Windows + 官方安装版 DSH 0.4.0-rc.2**；自动化与隔离验收使用 DSH 的 Web 运行方式（隔离的 DSH_HOME / web profile / DATA_DIR / 合成测试库），**不是 DSH Desktop 图形界面的“添加插件”流程**。装有官方安装版时，也可以按下面步骤用“添加插件”选解压目录，或让 agent 调用 `plugin_manager install_bundle`；但截至 `0.1.0-beta.8`，在本机只验证了 ZIP 内容完整性和全新 profile 的本地 `link:` 加载，官方安装器链路因本机 pnpm 不可用未通过（见下方验证记录）；beta.9 尚未重复这项 ZIP 安装验收。**从 GitHub 下载 ZIP 后在另一台电脑安装**尚未在第二台机器实测。
 
 1. 在仓库页面点 **Code → Download ZIP**，解压到一个**固定**的本地目录，例如 `D:\dsh-handoff`。不要放在临时目录；这个目录之后会作为本地插件源继续使用。
 2. 打开 DSH 的 **插件** 页，用 **添加插件** 选择解压后的 `dsh-handoff` 目录。
@@ -56,7 +59,9 @@
 
 如果界面上的“添加插件”不支持选本地文件夹，可以让 DSH 里的 agent 调用 `plugin_manager install_bundle`，参数是这个解压目录的绝对路径。
 
-**兼容性**：`package.json` 的 `engines.dsh` 为 `^0.4.0-rc.2`，这是声明范围，大于实际实测范围。`0.1.0-beta.8` 实际实测通过的版本是 **Windows + DSH 0.4.0-rc.2（官方安装版）**：在隔离的 DSH_HOME / web profile、隔离 DATA_DIR 与合成测试库里验证了加载、面板、工具、系统提示、`/handoff` 完整闭环、数据读写、重启、卸载/重装，以及通过 DSH 插件管理停用/启用；`host-smoke` 覆盖 HTTP 全流程，客户端文件夹选择器的懒解析另有自动化测试。**DSH 0.3.x 不在本版本支持范围。** 其他操作系统与 0.4.x 的更晚版本尚未实测；升级 DSH 后请先跑下面的宿主兼容性冒烟测试，并重新核对 `docs/DETAIL.md` 里列出的扩展点。beta.6 修复的 DSH 0.3.0-rc.4 启动 404 问题（`ctx.inject(['webServer'])`）在 0.4.0-rc.2 上继续有效。
+**兼容性**：`package.json` 的 `engines.dsh` 为 `^0.4.0-rc.2`，这是声明范围，大于实际实测范围。`0.1.0-beta.9` 实际实测通过的版本是 **Windows + DSH 0.4.0-rc.2（官方安装版）**：在隔离的 DSH_HOME / web profile、隔离 DATA_DIR 与合成测试库里验证了加载、面板、工具、系统提示、`/handoff` 完整闭环、数据读写、重启、通过 DSH 插件管理停用/启用，以及检索增强（来源对话跳转、继续话题预填草稿、筛选条件记忆）；`host-smoke` 覆盖 HTTP 全流程，客户端文件夹选择器的懒解析与检索增强交互另有自动化测试。**DSH 0.3.x 不在本版本支持范围。** 其他操作系统与 0.4.x 的更晚版本尚未实测；升级 DSH 后请先跑下面的宿主兼容性冒烟测试，并重新核对 `docs/DETAIL.md` 里列出的扩展点。beta.6 修复的 DSH 0.3.0-rc.4 启动 404 问题（`ctx.inject(['webServer'])`）在 0.4.0-rc.2 上继续有效。
+
+**0.1.0-beta.9（2027-01-01）**：检索增强。新增“继续这个话题”（打开新对话，把阅读提示放进输入框，不自动发送/调用模型；已有草稿时追加）、“来源对话”可点击标题跳回上次更新该交接单的对话、搜索词与标签筛选本地记住并在刷新后恢复、一键“清除筛选”；`host-events.jsonl` 超过 2 MB 自动轮转为 `.1`，操作历史仍读取前后两份；自动化测试从 15 项增至 18 项。
 
 **0.1.0-beta.8（2027-01-01）**：修复 DSH 0.4 下“选择文件夹…”首次加载时被禁用、点击无反应的问题。`client.js` 现在在点击时才解析 `uiWorkspace`（不再在插件加载瞬间只读一次），服务晚就绪仍可用；服务确实不可用时给出中文提示，手动输入路径不受影响。新增客户端选择器懒解析的自动化测试（共 15 项）；修正 README 中安装/验证环境的表述；补充 DSH 插件管理停用/启用的实机验证记录。
 
@@ -139,7 +144,7 @@
 | `index.js` | Host 部分：工具、`/handoff` 命令、面板数据接口、演示条目读写 |
 | `client.js` | Client 部分：注册左侧入口和主区面板 |
 | `cordis.patch.yml` | Bundle 插入的插件行 |
-| `tests/library.test.mjs` | 仓库自带测试（15 项）：用临时目录合成数据，覆盖编辑/冲突、备份/差异/恢复、归档、索引、搜索/历史、配置引导、客户端文件夹选择器懒解析、跨窗口同步、安全边界、`/handoff` 中间层（含消息 `id`/`role`）、系统提示段与宿主注册形状 |
+| `tests/library.test.mjs` | 仓库自带测试（18 项）：用临时目录合成数据，覆盖编辑/冲突、备份/差异/恢复、归档、索引、搜索/历史、配置引导、客户端文件夹选择器懒解析、来源会话 id 字段、来源对话跳转与继续话题预填草稿、操作日志轮转、跨窗口同步、安全边界、`/handoff` 中间层（含消息 `id`/`role`）、系统提示段与宿主注册形状 |
 | `scripts/host-smoke.mjs` | 宿主兼容性冒烟测试：临时 DSH_HOME/profile、合成测试库、真实 DSH Web 实例 + 插件 HTTP API 全流程（不需要模型/API key） |
 | `.github/workflows/tests.yml` | GitHub Actions：Ubuntu + Windows 自动运行 `npm test` |
 | `docs/DETAIL.md` | 插件页详情说明 |
@@ -147,7 +152,7 @@
 
 运行测试：需要 Node.js 24 或更新版本（CI 使用 24），执行 `npm test`；测试只读写系统临时目录，不碰真实交接单和 `~/.dsh`。
 
-**宿主兼容性冒烟测试**（需要本机装有 DSH 0.4.x，不需要模型和 API key）：设置 `DSH_NODE_EXECUTABLE`（DSH 的 Electron/Node 可执行文件）与 `DSH_INSTALL_DIR`（`.../@deepseek-ai/dsh` 包目录，在 DSH 会话里通常已存在）后执行 `npm run smoke:host`。它从官方已安装的 `web` 模板创建临时 profile、把本仓库链接为 `dsh-handoff`，用独立的临时 `DSH_HOME`、`DSH_HANDOFF_DATA_DIR` 和合成测试库启动真实 DSH Web 实例，然后调用插件 HTTP API 验证：没有兼容性拒绝、未登录 401/登录后 200、读取、保存、旧 revision 409、备份预览/差异/恢复、归档/恢复归档、索引校验/重建/旧索引备份、搜索、历史、`watch` 外部修改同步，以及重启后状态保持。可用 `node scripts/host-smoke.mjs --out <文件>` 保存 JSON 报告、`--keep` 保留临时目录。该脚本故意不调用模型；客户端文件夹选择器的懒解析由 `npm test` 覆盖；**`/handoff` 的模型轮次、面板显示、原生确认框与文件夹选择器的实际界面表现**仍按 `docs/DETAIL.md` 的实机验收清单人工验证。
+**宿主兼容性冒烟测试**（需要本机装有 DSH 0.4.x，不需要模型和 API key）：设置 `DSH_NODE_EXECUTABLE`（DSH 的 Electron/Node 可执行文件）与 `DSH_INSTALL_DIR`（`.../@deepseek-ai/dsh` 包目录，在 DSH 会话里通常已存在）后执行 `npm run smoke:host`。它从官方已安装的 `web` 模板创建临时 profile、把本仓库链接为 `dsh-handoff`，用独立的临时 `DSH_HOME`、`DSH_HANDOFF_DATA_DIR` 和合成测试库启动真实 DSH Web 实例，然后调用插件 HTTP API 验证：没有兼容性拒绝、未登录 401/登录后 200、读取、保存、旧 revision 409、备份预览/差异/恢复、归档/恢复归档、索引校验/重建/旧索引备份、搜索、历史、`watch` 外部修改同步，以及重启后状态保持。可用 `node scripts/host-smoke.mjs --out <文件>` 保存 JSON 报告、`--keep` 保留临时目录。该脚本故意不调用模型；客户端文件夹选择器的懒解析、检索增强的会话回调与筛选存储、操作日志轮转由 `npm test` 覆盖；**`/handoff` 的模型轮次、面板显示、原生确认框与文件夹选择器的实际界面表现**仍按 `docs/DETAIL.md` 的实机验收清单人工验证。
 
 ### 安全边界
 

@@ -35,6 +35,7 @@ const MAX_LIBRARY_BACKUPS = 3
 const MAX_INDEX_BACKUPS = 10
 const MAX_SETTINGS_BACKUPS = 5
 const ARCHIVE_AFTER_MS = 30 * 24 * 60 * 60 * 1000
+const MAX_LOG_BYTES = 2 * 1024 * 1024
 
 export const inject = ['tools', 'commands', 'systemPrompt']
 
@@ -52,13 +53,36 @@ function errorInfo(error) {
   }
 }
 
-async function appendLog(entry) {
+let logWriteQueue = Promise.resolve()
+
+async function rotateLogIfNeeded(maxBytes = MAX_LOG_BYTES) {
+  let stats
   try {
-    await fs.mkdir(path.dirname(LOG_FILE), { recursive: true })
-    await fs.appendFile(LOG_FILE, JSON.stringify(entry) + '\n', 'utf8')
-  } catch (error) {
-    process.stderr.write('[dsh-handoff] log failure: ' + String(error) + '\n')
+    stats = await fs.stat(LOG_FILE)
+  } catch {
+    return false
   }
+  if (stats.size < maxBytes) return false
+  const rotated = LOG_FILE + '.1'
+  await fs.rm(rotated, { force: true })
+  await fs.rename(LOG_FILE, rotated)
+  return true
+}
+
+async function appendLog(entry) {
+  const line = JSON.stringify(entry) + '\n'
+  const run = async () => {
+    try {
+      await fs.mkdir(path.dirname(LOG_FILE), { recursive: true })
+      await rotateLogIfNeeded()
+      await fs.appendFile(LOG_FILE, line, 'utf8')
+    } catch (error) {
+      process.stderr.write('[dsh-handoff] log failure: ' + String(error) + '\n')
+    }
+  }
+  const next = logWriteQueue.then(run, run)
+  logWriteQueue = next.catch(() => {})
+  await next
 }
 
 function seedItem() {
@@ -1593,9 +1617,9 @@ async function rebuildLibraryIndex(libraryDir) {
   }
 }
 
-async function readLogEvents() {
+async function readLogFile(file) {
   try {
-    const raw = await fs.readFile(LOG_FILE, 'utf8')
+    const raw = await fs.readFile(file, 'utf8')
     return raw
       .split('\n')
       .filter(Boolean)
@@ -1610,6 +1634,12 @@ async function readLogEvents() {
   } catch {
     return []
   }
+}
+
+async function readLogEvents() {
+  const older = await readLogFile(LOG_FILE + '.1')
+  const current = await readLogFile(LOG_FILE)
+  return [...older, ...current]
 }
 
 function historyEntryFromLog(event) {
@@ -2479,10 +2509,12 @@ export const __test = {
   readLibraryIndex,
   readLibraryItem,
   readLibraryItems,
+  readLogEvents,
   resetLibraryChangeHub,
   rebuildLibraryIndex,
   restoreArchivedLibraryItem,
   restoreLibraryBackup,
+  rotateLogIfNeeded,
   saveLibraryConfig,
   saveLibraryItem,
   searchLibrary,

@@ -381,6 +381,40 @@ test('列表、单条读取与归档条目携带来源会话 id，供客户端�
   assert.equal(archivedList.find((item) => item.id === 'alpha.md').lastSessionId, 'session-alpha-001')
 })
 
+test('操作日志轮转：超过阈值保留旧文件，历史仍可读取前后两份', async () => {
+  const logDir = path.join(dataDir, 'logs')
+  await mkdir(logDir, { recursive: true })
+  const logFile = path.join(logDir, 'host-events.jsonl')
+  const oldEvent = {
+    type: 'library-save',
+    at: '2027-01-01T00:00:00.000Z',
+    itemId: 'alpha.md',
+    timestamp: '2027-01-01 08:00',
+  }
+  await writeFile(logFile, JSON.stringify(oldEvent) + '\n' + 'x'.repeat(80) + '\n', 'utf8')
+  assert.equal(await api.rotateLogIfNeeded(40), true)
+  assert.ok((await stat(logFile + '.1')).size > 40)
+  assert.equal(
+    await stat(logFile).then(
+      () => true,
+      () => false,
+    ),
+    false,
+  )
+
+  const newEvent = {
+    type: 'library-save',
+    at: '2027-01-01T01:00:00.000Z',
+    itemId: 'beta.md',
+    timestamp: '2027-01-01 09:00',
+  }
+  await writeFile(logFile, JSON.stringify(newEvent) + '\n', 'utf8')
+  assert.deepEqual((await api.readLogEvents()).map((event) => event.itemId), ['alpha.md', 'beta.md'])
+  const history = await api.listLibraryHistory({ limit: 10 })
+  assert.deepEqual(history.events.map((event) => event.itemId), ['beta.md', 'alpha.md'])
+  assert.equal(await api.rotateLogIfNeeded(1024 * 1024), false)
+})
+
 test('安全边界：换行/竖线、备份路径穿越、非法归档记录', async () => {
   const lib = await makeLibrary('security')
   const alpha = await api.readLibraryItem(lib, 'alpha.md')

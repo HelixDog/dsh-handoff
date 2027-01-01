@@ -1,6 +1,6 @@
 {
   "name": "dsh-handoff",
-  "version": "0.1.0-beta.6",
+  "version": "0.1.0-beta.7",
   "private": true,
   "type": "module",
   "description": "A native handoff manager for DeepSeek Harness: panel editing, backups, archive, search, index checks and /handoff.",
@@ -13,7 +13,8 @@
   },
   "main": "index.js",
   "scripts": {
-    "test": "node --test"
+    "test": "node --test",
+    "smoke:host": "node scripts/host-smoke.mjs"
   },
   "exports": {
     ".": "./index.js",
@@ -28,12 +29,13 @@
     "cordis.patch.yml",
     "locale/*.json",
     "docs",
+    "scripts",
     "icon.svg",
     "README.md",
     "LICENSE"
   ],
   "engines": {
-    "dsh": "^0.3.0-rc.2"
+    "dsh": "^0.4.0-rc.2"
   },
   "dsh": {
     "bundle": {

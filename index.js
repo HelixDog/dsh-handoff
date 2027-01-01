@@ -2335,8 +2335,9 @@ const commandDefinition = {
         if (explicit) await setLibraryBinding(agent?.id, entry.sourceFile)
         const extra = explicit ? explicit.extra : raw
         const prompt = buildLibraryHandoffPrompt(entry, extra)
-        // UserMessage requires role: 'user'; omitting it persists a malformed event that breaks later model requests.
+        // UserMessage requires a non-empty id and role: 'user'; omitting either breaks later model requests or reload checks.
         await agent.followup({
+          id: randomUUID(),
           role: 'user',
           content: [{ type: 'text', text: prompt }],
           source: { kind: 'handoff' },
@@ -2367,8 +2368,9 @@ const commandDefinition = {
         '4. 不再调用其它工具。最终只汇报 handoff_save 返回的实际 revision、title、summary。',
         '用户补充：' + extra,
       ].join('\n')
-      // UserMessage requires role: 'user'; see the real-item followup above.
+      // UserMessage requires a non-empty id and role: 'user'; see the real-item followup above.
       await agent.followup({
+        id: randomUUID(),
         role: 'user',
         content: [{ type: 'text', text: prompt }],
         source: { kind: 'handoff-demo' },

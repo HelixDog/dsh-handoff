@@ -2,7 +2,7 @@
 
 给 [DeepSeek Harness（DSH）](https://github.com/deepseek-ai/deepseek-harness) 用的交接单插件——**公开 Beta**。
 
-> **当前状态：`v0.1.0-beta.6`，公开 Beta 预览。**
+> **当前状态：`v0.1.0-beta.7`，公开 Beta 预览。**
 > 这个预览版有左侧入口、真实交接单的列表与面板编辑（写前备份、并发冲突保护），以及把当前对话的总结写回真实交接单的 `/handoff`。
 > 备份查看/恢复/撤销/差异对比、30 天自动归档、手动归档和归档恢复、搜索/标签/操作历史、索引校验与重新生成也已接入。
 
@@ -46,7 +46,7 @@
 
 ## 安装（本地预览）
 
-作者本机已在 **Windows + DSH Desktop 0.3.0-rc.2** 上验证了“本地目录安装并启用”的路径；**从 GitHub 下载 ZIP 后在另一台电脑安装**还没有第二台机器实测。
+作者本机已在 **Windows + DSH Desktop 0.4.0-rc.2** 上验证了“本地目录安装并启用”的路径；**从 GitHub 下载 ZIP 后在另一台电脑安装**还没有第二台机器实测。
 
 1. 在仓库页面点 **Code → Download ZIP**，解压到一个**固定**的本地目录，例如 `D:\dsh-handoff`。不要放在临时目录；这个目录之后会作为本地插件源继续使用。
 2. 打开 DSH 的 **插件** 页，用 **添加插件** 选择解压后的 `dsh-handoff` 目录。
@@ -56,7 +56,9 @@
 
 如果界面上的“添加插件”不支持选本地文件夹，可以让 DSH 里的 agent 调用 `plugin_manager install_bundle`，参数是这个解压目录的绝对路径。
 
-**兼容性**：`package.json` 的 `engines.dsh` 目前限定 `^0.3.0-rc.2`。本插件在 Windows + DSH Desktop 0.3.0-rc.2 做过全功能验收；beta.6 修复了 DSH 0.3.0-rc.4 上 Host 接口没有挂载导致的 HTTP 404，已在 rc.4 实测面板能读取真实列表、实时同步能连上。DSH 版本更新后仍可能需要适配。其他操作系统未实测。
+**兼容性**：`package.json` 的 `engines.dsh` 为 `^0.4.0-rc.2`。`0.1.0-beta.7` 实际实测通过的版本是 **Windows + DSH Desktop 0.4.0-rc.2**：在隔离的 DSH_HOME / web profile、隔离 DATA_DIR 与合成测试库里验证了加载、面板、工具、系统提示、`/handoff` 完整闭环、数据读写、重启以及卸载/重装。**DSH 0.3.x 不在本版本支持范围。** 其他操作系统与 0.4.x 的更晚版本尚未实测；升级 DSH 后请先跑下面的宿主兼容性冒烟测试，并重新核对 `docs/DETAIL.md` 里列出的扩展点。beta.6 修复的 DSH 0.3.0-rc.4 启动 404 问题（`ctx.inject(['webServer'])`）在 0.4.0-rc.2 上继续有效。
+
+**0.1.0-beta.7（2027-01-01）**：适配 DSH 0.4.0-rc.2。`engines.dsh` 更新为 `^0.4.0-rc.2`；`/handoff` 让模型跟进的消息补上非空 `id`（与 `role` 一起满足 0.4 的 `UserMessage` 校验，避免写出会被加载校验拒绝的坏事件）；新增 `scripts/host-smoke.mjs` 宿主兼容性冒烟测试和 2 项自动化测试（共 14 项）；同步兼容性说明。
 
 **0.1.0-beta.6（2026-12-19）**：修复 DSH 0.3.0-rc.4 启动时交接单接口未挂载（面板显示“读取失败：HTTP 404”）的问题。Host 现在用 `ctx.inject(['webServer'], …)` 等网站服务就绪后再注册 `/handoff/api`；服务重启时会自动重新挂载，插件卸载时自动撤下。
 
@@ -133,12 +135,15 @@
 | `index.js` | Host 部分：工具、`/handoff` 命令、面板数据接口、演示条目读写 |
 | `client.js` | Client 部分：注册左侧入口和主区面板 |
 | `cordis.patch.yml` | Bundle 插入的插件行 |
-| `tests/library.test.mjs` | 仓库自带测试：用临时目录合成数据，覆盖编辑/冲突、备份/差异/恢复、归档、索引、搜索/历史、配置引导、跨窗口同步、安全边界和 `/handoff` 中间层 |
+| `tests/library.test.mjs` | 仓库自带测试（14 项）：用临时目录合成数据，覆盖编辑/冲突、备份/差异/恢复、归档、索引、搜索/历史、配置引导、跨窗口同步、安全边界、`/handoff` 中间层（含消息 `id`/`role`）、系统提示段与宿主注册形状 |
+| `scripts/host-smoke.mjs` | 宿主兼容性冒烟测试：临时 DSH_HOME/profile、合成测试库、真实 DSH Web 实例 + 插件 HTTP API 全流程（不需要模型/API key） |
 | `.github/workflows/tests.yml` | GitHub Actions：Ubuntu + Windows 自动运行 `npm test` |
 | `docs/DETAIL.md` | 插件页详情说明 |
 | `docs/ROADMAP.md` | 目标功能与当前进度 |
 
-运行测试：需要 Node.js 24，执行 `npm test`；测试只读写系统临时目录，不碰真实交接单和 `~/.dsh`。
+运行测试：需要 Node.js 24 或更新版本（CI 使用 24），执行 `npm test`；测试只读写系统临时目录，不碰真实交接单和 `~/.dsh`。
+
+**宿主兼容性冒烟测试**（需要本机装有 DSH 0.4.x，不需要模型和 API key）：设置 `DSH_NODE_EXECUTABLE`（DSH 的 Electron/Node 可执行文件）与 `DSH_INSTALL_DIR`（`.../@deepseek-ai/dsh` 包目录，在 DSH 会话里通常已存在）后执行 `npm run smoke:host`。它从官方已安装的 `web` 模板创建临时 profile、把本仓库链接为 `dsh-handoff`，用独立的临时 `DSH_HOME`、`DSH_HANDOFF_DATA_DIR` 和合成测试库启动真实 DSH Web 实例，然后调用插件 HTTP API 验证：没有兼容性拒绝、未登录 401/登录后 200、读取、保存、旧 revision 409、备份预览/差异/恢复、归档/恢复归档、索引校验/重建/旧索引备份、搜索、历史、`watch` 外部修改同步，以及重启后状态保持。可用 `node scripts/host-smoke.mjs --out <文件>` 保存 JSON 报告、`--keep` 保留临时目录。该脚本故意不调用模型；**`/handoff` 的模型轮次、面板显示、原生确认框与文件夹选择器**仍按 `docs/DETAIL.md` 的实机验收清单人工验证。
 
 ### 安全边界
 

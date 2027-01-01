@@ -403,7 +403,7 @@ test('安全边界：换行/竖线、备份路径穿越、非法归档记录', a
   )
 })
 
-test('/handoff 中间层：目标匹配、会话绑定与 UserMessage role', async () => {
+test('/handoff 中间层：目标匹配、会话绑定与 UserMessage id/role', async () => {
   const lib = await makeLibrary('command')
   process.env.DSH_HANDOFF_LIBRARY = lib
   const messages = []
@@ -418,6 +418,8 @@ test('/handoff 中间层：目标匹配、会话绑定与 UserMessage role', asy
   const first = await api.commandDefinition.handler({ agent, rawInput: 'alpha 补充一点今天的情况' })
   assert.equal(first.kind, 'success')
   assert.equal(messages.length, 1)
+  assert.equal(typeof messages[0].id, 'string')
+  assert.ok(messages[0].id.length > 0)
   assert.equal(messages[0].role, 'user')
   assert.equal(messages[0].source.kind, 'handoff')
   assert.match(messages[0].content[0].text, /handoff_library_read/)
@@ -429,12 +431,36 @@ test('/handoff 中间层：目标匹配、会话绑定与 UserMessage role', asy
   const second = await api.commandDefinition.handler({ agent, rawInput: '继续补充' })
   assert.equal(second.kind, 'success')
   assert.equal(messages.length, 2)
+  assert.equal(typeof messages[1].id, 'string')
+  assert.ok(messages[1].id.length > 0)
+  assert.notEqual(messages[0].id, messages[1].id)
   assert.equal(messages[1].role, 'user')
   assert.match(messages[1].content[0].text, /alpha\.md/)
   assert.match(messages[1].content[0].text, /继续补充/)
 
   const unknown = await api.commandDefinition.handler({ agent: { id: 'other-session', followup: async () => {} }, rawInput: '不存在的话题' })
   assert.equal(unknown.kind, 'error')
+})
+
+test('/handoff 演示路径的 followup 也带非空 id 与 role', async () => {
+  process.env.DSH_HANDOFF_LIBRARY = path.join(root, 'missing-library-for-demo')
+  const messages = []
+  const agent = {
+    id: 'session-demo',
+    session: 'session-demo',
+    followup: async (message) => {
+      messages.push(message)
+    },
+  }
+  const result = await api.commandDefinition.handler({ agent, rawInput: '演示更新' })
+  assert.equal(result.kind, 'success')
+  assert.equal(messages.length, 1)
+  assert.equal(typeof messages[0].id, 'string')
+  assert.ok(messages[0].id.length > 0)
+  assert.equal(messages[0].role, 'user')
+  assert.equal(messages[0].source.kind, 'handoff-demo')
+  assert.ok(Array.isArray(messages[0].content))
+  assert.equal(messages[0].content[0].type, 'text')
 })
 
 test('开头按需阅读规则由插件系统提示提供，并使用当前配置的交接单目录', async () => {
@@ -564,6 +590,112 @@ test('webServer 晚于插件就绪时，交接单 API 等它可用后再注册�
     calls[0].callback(webCtx)
     assert.equal(routes.length, 1)
     while (childDisposers.length) childDisposers.pop()()
+    assert.equal(routes.length, 0)
+  } finally {
+    while (pluginDisposers.length) pluginDisposers.pop()()
+  }
+})
+
+test('apply 向宿主注册 4 个工具、1 个命令、提示段与 webServer 路由，并全部可注销', () => {
+  const tools = []
+  const commands = []
+  const sections = []
+  const routes = []
+  const injected = []
+  const pluginDisposers = []
+  const fakeCtx = {
+    systemPrompt: {
+      section(definition) {
+        sections.push(definition)
+        return () => {
+          const index = sections.indexOf(definition)
+          if (index !== -1) sections.splice(index, 1)
+        }
+      },
+      getSectionOrder(name) {
+        assert.equal(name, 'DELIVERABLE_FILE_REFERENCES')
+        return 9000
+      },
+    },
+    effect(fn) {
+      const dispose = fn()
+      if (typeof dispose === 'function') pluginDisposers.push(dispose)
+      return dispose
+    },
+    tools: {
+      register(tool) {
+        tools.push(tool)
+        return () => {
+          const index = tools.indexOf(tool)
+          if (index !== -1) tools.splice(index, 1)
+        }
+      },
+    },
+    commands: {
+      register(definition) {
+        commands.push(definition)
+        return () => {
+          const index = commands.indexOf(definition)
+          if (index !== -1) commands.splice(index, 1)
+        }
+      },
+    },
+    inject(deps, callback) {
+      injected.push({ deps, callback })
+    },
+    get() {
+      return undefined
+    },
+  }
+  mod.apply(fakeCtx)
+  try {
+    assert.deepEqual(tools.map((tool) => tool.name), [
+      'handoff_read',
+      'handoff_save',
+      'handoff_library_read',
+      'handoff_library_save',
+    ])
+    for (const tool of tools) {
+      assert.equal(typeof tool.description, 'string')
+      assert.equal(tool.parameters.type, 'object')
+      assert.equal(typeof tool.execute, 'function')
+      assert.equal(typeof tool.output.render, 'function')
+      assert.deepEqual(tool.output.schema, { type: 'string' })
+    }
+    assert.deepEqual(commands.map((command) => command.name), ['handoff'])
+    assert.equal(typeof commands[0].input.hint, 'string')
+    assert.equal(typeof commands[0].handler, 'function')
+    assert.deepEqual(sections.map((section) => section.name), ['dsh-handoff:library-reading-guide'])
+    assert.equal(sections[0].order, 8999)
+    assert.equal(typeof sections[0].text, 'function')
+    assert.deepEqual(injected.map(({ deps }) => deps), [['webServer']])
+
+    const childDisposers = []
+    const webCtx = {
+      webServer: {
+        register(route) {
+          routes.push(route)
+          return () => {
+            const index = routes.indexOf(route)
+            if (index !== -1) routes.splice(index, 1)
+          }
+        },
+      },
+      effect(fn) {
+        const dispose = fn()
+        if (typeof dispose === 'function') childDisposers.push(dispose)
+        return dispose
+      },
+    }
+    injected[0].callback(webCtx)
+    assert.equal(routes.length, 1)
+    assert.equal(routes[0].path, '/handoff/api')
+    assert.equal(routes[0].auth, 'required')
+    while (childDisposers.length) childDisposers.pop()()
+    while (pluginDisposers.length) pluginDisposers.pop()()
+    assert.equal(tools.length, 0)
+    assert.equal(commands.length, 0)
+    assert.equal(sections.length, 0)
     assert.equal(routes.length, 0)
   } finally {
     while (pluginDisposers.length) pluginDisposers.pop()()
